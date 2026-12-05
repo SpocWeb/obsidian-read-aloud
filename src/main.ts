@@ -8,6 +8,10 @@ import * as path from 'path';
 import { segment, speakable as segmentText } from './segmenter.ts';
 import { matchText, keyLength } from './text-match.ts';
 import { PiperClient } from './piper-client.ts';
+import {
+  EdgeClient, BUILT_IN_VOICES, chooseEdgeVoice, edgeVoiceName, fetchEdgeVoices, localeOfVoice,
+} from './edge-client.ts';
+import type { EdgeVoice } from './edge-client.ts';
 import { findCalibre } from './calibre.ts';
 import * as voices from './voices.ts';
 import { readingField, showReading, readingRange } from './highlight.ts';
@@ -20,7 +24,12 @@ import type { ErrorInfo, ServerInfo, Catalog } from './piper-client.ts';
 import HELP from '../HELP.md';
 import SERVER_SOURCE from './piper_server.py';
 
+/** Piper through calibre, on this computer; or Microsoft Edge's online voices. */
+export type Engine = 'piper' | 'edge';
+
 export interface ReadAloudSettings {
+  engine: Engine;
+  edgeVoice: string;
   calibreDebug: string;
   voicesDir: string;
   voice: string;
@@ -58,8 +67,21 @@ interface Session {
   next: Track | null;
   paused: boolean;
   loading: boolean;
+  /** The Piper .onnx file, or the Edge voice, read with. */
   model: string | null;
 }
+
+/** The parts of the two speech clients that reading uses. */
+interface Speaker {
+  setVoice(model: string, speed: number): void;
+  speak(id: number, text: string): void;
+}
+
+/** The Edge voice list, as far as it is known. */
+export type EdgeVoicesState =
+  | { status: 'checking' }
+  | { status: 'error'; error: string }
+  | { status: 'ok'; voices: EdgeVoice[] };
 
 /** What the speech server said about calibre and the voices. */
 export type EngineState =
@@ -106,6 +128,8 @@ function editorView(view: MarkdownView): EditorView | null {
 }
 
 const DEFAULT_SETTINGS: ReadAloudSettings = {
+  engine: 'piper',    // offline; Edge sends the text to Microsoft, so only if chosen
+  edgeVoice: '',      // empty: a voice in the user's language (Noémi for Hungarian)
   calibreDebug: '',   // empty: found automatically
   voicesDir: '',      // empty: calibre's own folder of Piper voices
   voice: '',          // empty: an installed voice in the user's language
@@ -132,6 +156,8 @@ class ReadAloudPlugin extends Plugin {
   nextTrackId = 1;
   playhead = 0;
   piper!: PiperClient;
+  edge!: EdgeClient;
+  edgeVoices: EdgeVoice[] | null = null;
   test: TestPlayback | null = null;
   foundCalibre: Calibre | null | undefined = undefined;
   lastCatalog: Catalog | null = null;
@@ -152,8 +178,16 @@ class ReadAloudPlugin extends Plugin {
       serverSource: SERVER_SOURCE,
       scriptDir: this.pluginDir(),
       onAudio: (id, samples, rate, last) => this.onAudio(id, samples, rate, last),
-      onError: (err, info) => this.onPiperError(err, info),
+      onError: (err, info) => this.onSpeechError(err, info),
       isBusy: () => !!this.session,
+    });
+    this.edge = new EdgeClient({
+      decode: async (mp3) => {
+        const buffer = await this.audioContext().decodeAudioData(mp3);
+        return { samples: buffer.getChannelData(0), rate: buffer.sampleRate };
+      },
+      onAudio: (id, samples, rate, last) => this.onAudio(id, samples, rate, last),
+      onError: (err, info) => this.onSpeechError(err, info),
     });
 
     this.registerEditorExtension(readingField);
@@ -238,6 +272,7 @@ class ReadAloudPlugin extends Plugin {
   onunload(): void {
     this.stop();
     this.piper.stop();
+    this.edge.stop();
     if (this.audio) void this.audio.close();
   }
 
@@ -280,8 +315,38 @@ class ReadAloudPlugin extends Plugin {
     return this.lastCatalog;
   }
 
-  /** The .onnx file of the voice to read with, or null if none is installed. */
+  usingEdge(): boolean {
+    return this.settings.engine === 'edge';
+  }
+
+  /** The client that speaks with the engine chosen in the settings. */
+  speaker(): Speaker {
+    return this.usingEdge() ? this.edge : this.piper;
+  }
+
+  /** Drops what either engine is still preparing. */
+  cancelSpeech(): void {
+    this.piper.cancel();
+    this.edge.cancel();
+  }
+
+  /** The Edge voice to read with: the chosen one, else one in the user's language. */
+  edgeVoice(): string {
+    return chooseEdgeVoice(this.edgeVoices ?? BUILT_IN_VOICES, this.settings.edgeVoice, userLocales());
+  }
+
+  /** The Edge voices: the service's list, loaded once per Obsidian session. */
+  async loadEdgeVoices(fresh = false): Promise<EdgeVoice[]> {
+    if (!this.edgeVoices || fresh) this.edgeVoices = await fetchEdgeVoices();
+    return this.edgeVoices;
+  }
+
+  /**
+   * What to read with: the Edge voice, or the .onnx file of the Piper voice
+   * (null if none is installed).
+   */
   async voiceModel(): Promise<string | null> {
+    if (this.usingEdge()) return this.edgeVoice();
     const { voices: list, dir } = await this.catalog();
     const key = voices.chooseVoice(list, this.settings.voice, userLocales());
     return key ? path.join(dir, key + '.onnx') : null;
@@ -299,13 +364,24 @@ class ReadAloudPlugin extends Plugin {
     this.piper.speak(this.test.id, voices.sampleText(voice));
   }
 
+  /** Reads a sample sentence with an Edge voice, for the settings. */
+  testEdgeVoice(name: string): void {
+    this.stop();
+    this.stopTest();
+    void this.audioContext().resume();
+    const lang = localeOfVoice(name).replace('-', '_');
+    this.test = { id: this.nextTrackId++, head: 0, sources: [], model: name };
+    this.edge.setVoice(name, this.settings.speed);
+    this.edge.speak(this.test.id, voices.sampleText({ key: name, lang, name, quality: '', installed: true }));
+  }
+
   stopTest(): void {
     if (!this.test) return;
     for (const s of this.test.sources) {
       try { s.stop(); } catch { /* not started */ }
     }
     this.test = null;
-    this.piper.cancel();
+    this.cancelSpeech();
   }
 
   openSettings(): void {
@@ -366,7 +442,7 @@ class ReadAloudPlugin extends Plugin {
       session.model = await this.voiceModel();
     } catch (err) {
       if (this.session === session) this.stop();
-      this.piper.stop();   // a server that does not answer is started anew next time
+      if (!this.usingEdge()) this.piper.stop();   // a server that does not answer is started anew next time
       new Notice('Read Aloud could not start: ' + errorText(err)
         + '\n\nSee Settings → Read Aloud and the help there.', 15000);
       console.error('Read Aloud:', err);
@@ -387,6 +463,7 @@ class ReadAloudPlugin extends Plugin {
    * A speech server that is alive but silent (stuck after the computer slept,
    * or after calibre was updated) would leave the status on "loading" for
    * ever: if no sound comes in 20 seconds, restart the server and try once more.
+   * (Edge gives up on a sentence after 15 seconds by itself, and says why.)
    */
   watchStart(session: Session, view: MarkdownView, where: 'cursor' | 'start', retried: boolean): void {
     window.setTimeout(() => {
@@ -394,7 +471,9 @@ class ReadAloudPlugin extends Plugin {
       this.stop();
       this.piper.stop();
       if (retried) {
-        new Notice('Read Aloud could not get the speech server to answer. Check calibre in the settings.', 10000);
+        new Notice(this.usingEdge()
+          ? 'Read Aloud: Microsoft\'s speech service did not answer. Check the internet connection.'
+          : 'Read Aloud could not get the speech server to answer. Check calibre in the settings.', 10000);
         return;
       }
       void this.startInView(view, where, true);
@@ -421,8 +500,9 @@ class ReadAloudPlugin extends Plugin {
     const track: Track = {
       id: this.nextTrackId++, seg, playing: false, done: false, pending: 0, queued: [], sources: [],
     };
-    if (session.model) this.piper.setVoice(session.model, this.settings.speed);
-    this.piper.speak(track.id, seg.text);
+    const speaker = this.speaker();
+    if (session.model) speaker.setVoice(session.model, this.settings.speed);
+    speaker.speak(track.id, seg.text);
     return track;
   }
 
@@ -431,7 +511,7 @@ class ReadAloudPlugin extends Plugin {
     let track = session.next;
     session.next = null;
     if (!track || track.seg.text !== seg.text) {
-      if (track) this.piper.cancel();
+      if (track) this.cancelSpeech();
       track = this.request(session, seg);
     }
     track.seg = seg;
@@ -581,7 +661,7 @@ class ReadAloudPlugin extends Plugin {
     }
     if (!target) return;
     this.silence(session);
-    this.piper.cancel();
+    this.cancelSpeech();
     session.next = null;
     this.playhead = 0;
     if (session.paused) {
@@ -619,7 +699,7 @@ class ReadAloudPlugin extends Plugin {
     if (!session) return;
     this.silence(session);
     this.session = null;
-    this.piper.cancel();
+    this.cancelSpeech();
     if (this.audio && session.paused) void this.audio.resume();
     try { showReading(session.cm, null, false); } catch { /* editor gone */ }
     this.clearPreviewHighlight();
@@ -627,11 +707,11 @@ class ReadAloudPlugin extends Plugin {
   }
 
   /**
-   * An error from the speech server. Reading stops only for what breaks it:
+   * An error from the speech server or Edge. Reading stops only for what breaks it:
    * the server crashing, the sentence being read failing, or the voice it
    * reads with failing to load. A voice tried in the settings says so.
    */
-  onPiperError(err: Error, info: ErrorInfo = {}): void {
+  onSpeechError(err: Error, info: ErrorInfo = {}): void {
     console.error('Read Aloud:', err);
     const test = this.test;
     if (test && ((info.id !== undefined && info.id === test.id)
@@ -767,6 +847,14 @@ class ReadAloudPlugin extends Plugin {
     if (this.settings.voicesDir === path.join(os.homedir(), '.cache', 'calibre', 'piper-voices')) {
       this.settings.voicesDir = '';
     }
+    if (this.settings.engine !== 'edge') this.settings.engine = 'piper';
+  }
+
+  /** The engine changed: stop reading, and free calibre's memory if it is no longer used. */
+  engineChanged(): void {
+    this.stop();
+    this.stopTest();
+    if (this.usingEdge()) this.piper.stop();
   }
 
   /** The voice setting changed: read on with it from the next piece. */
@@ -795,6 +883,8 @@ class ReadAloudSettingTab extends PluginSettingTab {
   // What the speech server told, plus the download section's choices.
   engine: EngineState = { status: 'checking' };
   needsCheck = true;     // look again when the tab is next shown
+  edgeState: EdgeVoicesState = { status: 'checking' };
+  edgeNeedsCheck = true;
   downloadLang: string | null = null;
   downloadKey: string | null = null;
   downloading: { key: string; text: string } | null = null;
@@ -826,9 +916,27 @@ class ReadAloudSettingTab extends PluginSettingTab {
     this.update();
   }
 
+  /** Loads the list of Edge voices (once per session, unless `fresh`), then redraws. */
+  async checkEdge(fresh = false): Promise<void> {
+    if (!fresh && this.plugin.edgeVoices) {
+      this.edgeState = { status: 'ok', voices: this.plugin.edgeVoices };
+      this.update();
+      return;
+    }
+    this.edgeState = { status: 'checking' };
+    this.update();
+    try {
+      this.edgeState = { status: 'ok', voices: await this.plugin.loadEdgeVoices(fresh) };
+    } catch (err) {
+      this.edgeState = { status: 'error', error: errorText(err) };
+    }
+    this.update();
+  }
+
   hide(): void {
     this.plugin.stopTest();
     this.needsCheck = true;
+    this.edgeNeedsCheck = true;
     super.hide();
   }
 
@@ -844,6 +952,7 @@ class ReadAloudSettingTab extends PluginSettingTab {
     if (key === 'voice' && this.engine.status === 'ok') {
       return voices.chooseVoice(this.engine.voices, this.plugin.settings.voice, userLocales()) ?? '';
     }
+    if (key === 'edgeVoice') return this.plugin.edgeVoice();
     return super.getControlValue(key);
   }
 
@@ -851,8 +960,12 @@ class ReadAloudSettingTab extends PluginSettingTab {
     const settings = this.plugin.settings as unknown as Record<string, unknown>;
     settings[key] = typeof value === 'string' ? value.trim() : value;
     await this.plugin.saveSettings();
-    if (key === 'voice') void this.plugin.voiceChanged();
+    if (key === 'voice' || key === 'edgeVoice') void this.plugin.voiceChanged();
     if (key === 'calibreDebug') this.plugin.forgetCalibre();
+    if (key === 'engine') {
+      this.plugin.engineChanged();
+      this.update();   // the voices and downloads differ by engine
+    }
   }
 
   getSettingDefinitions(): SettingDefinitionItem[] {
@@ -870,36 +983,41 @@ class ReadAloudSettingTab extends PluginSettingTab {
       {
         type: 'group',
         heading: 'Speech engine',
-        items: [{
-          name: 'calibre with Piper',
-          desc: 'Read Aloud speaks with the Piper built into calibre 8.8 or newer.',
-          aliases: ['calibre', 'engine', 'status'],
-          render: (setting) => this.renderEngine(setting),
-        }],
+        items: [
+          {
+            name: 'Speech engine',
+            desc: 'Piper runs on this computer, through calibre: your notes never leave it. Microsoft Edge\'s '
+              + 'neural voices sound clearer in some languages (Hungarian, for one), but work only online: '
+              + 'every sentence read is sent to Microsoft\'s servers. They are reached through an unofficial '
+              + 'interface (the one Edge\'s own "Read aloud" uses), which may stop working at any time.',
+            aliases: ['engine', 'piper', 'edge', 'microsoft', 'online', 'offline'],
+            control: {
+              type: 'dropdown', key: 'engine', defaultValue: 'piper',
+              options: {
+                piper: 'Piper on this computer (offline, needs calibre)',
+                edge: 'Microsoft Edge voices (online)',
+              },
+            },
+          },
+          this.plugin.settings.engine === 'edge' ? {
+            name: 'Microsoft Edge voices',
+            desc: 'Reads with the voices of Microsoft Edge\'s online speech service. No calibre needed.',
+            aliases: ['edge', 'microsoft', 'online', 'status'],
+            render: (setting: Setting) => this.renderEdge(setting),
+          } : {
+            name: 'calibre with Piper',
+            desc: 'Read Aloud speaks with the Piper built into calibre 8.8 or newer.',
+            aliases: ['calibre', 'engine', 'status'],
+            render: (setting: Setting) => this.renderEngine(setting),
+          },
+        ],
       },
       {
         type: 'group',
         heading: 'Voice',
-        items: this.voiceItems(),
+        items: this.plugin.settings.engine === 'edge' ? this.edgeVoiceItems() : this.voiceItems(),
       },
-      {
-        type: 'group',
-        heading: 'Download voices',
-        items: this.engine.status !== 'ok' ? [this.waitingItem('Voice to download')] : [
-          {
-            name: 'Language',
-            desc: 'Voices in 58 languages, from the Piper project (huggingface.co/rhasspy/piper-voices).',
-            aliases: ['download', 'voices'],
-            render: (setting) => this.renderLanguage(setting),
-          },
-          {
-            name: 'Voice to download',
-            desc: 'Most voices are 20–120 MB. "medium" is a good balance of quality and speed.',
-            aliases: ['download'],
-            render: (setting) => this.renderDownload(setting),
-          },
-        ],
-      },
+      ...(this.plugin.settings.engine === 'edge' ? [] : [this.downloadGroup()]),
       {
         type: 'group',
         heading: 'Reading',
@@ -944,6 +1062,102 @@ class ReadAloudSettingTab extends PluginSettingTab {
             control: { type: 'text', key: 'voicesDir', placeholder: 'calibre\'s voices folder' },
           },
         ],
+      },
+    ];
+  }
+
+  /** Voices to download from the Piper project: only for Piper. */
+  downloadGroup(): SettingDefinitionItem {
+    return {
+      type: 'group',
+      heading: 'Download voices',
+      items: this.engine.status !== 'ok' ? [this.waitingItem('Voice to download')] : [
+        {
+          name: 'Language',
+          desc: 'Voices in 58 languages, from the Piper project (huggingface.co/rhasspy/piper-voices).',
+          aliases: ['download', 'voices'],
+          render: (setting) => this.renderLanguage(setting),
+        },
+        {
+          name: 'Voice to download',
+          desc: 'Most voices are 20–120 MB. "medium" is a good balance of quality and speed.',
+          aliases: ['download'],
+          render: (setting) => this.renderDownload(setting),
+        },
+      ],
+    };
+  }
+
+  renderEdge(setting: Setting): void {
+    // Rendered only while the tab is shown: the moment to load the list.
+    if (this.edgeNeedsCheck) {
+      this.edgeNeedsCheck = false;
+      window.setTimeout(() => { void this.checkEdge(); }, 0);
+    }
+    const e = this.edgeState;
+    const warning = 'Every sentence read is sent to Microsoft\'s servers. This is an unofficial interface, '
+      + 'which may stop working at any time; Piper keeps working offline.';
+    if (e.status === 'checking') {
+      setting.setDesc('Loading the list of voices…');
+    } else if (e.status === 'ok') {
+      const languages = new Set(e.voices.map((v) => v.locale.split('-')[0])).size;
+      setting.setDesc(createFragment((f) => {
+        f.appendText(`✓ ${e.voices.length} voices in ${languages} languages.`);
+        f.createEl('br');
+        f.appendText(warning);
+      }));
+    } else {
+      setting.setDesc(createFragment((f) => {
+        f.createSpan({ cls: 'readaloud-error', text: `✗ ${e.error}` });
+        f.createEl('br');
+        f.appendText('The Hungarian and English voices can still be chosen; reading needs an internet connection. ');
+        f.appendText(warning);
+      }));
+    }
+    setting.addButton((b) => b
+      .setButtonText('Check again')
+      .setDisabled(e.status === 'checking')
+      .onClick(() => { void this.checkEdge(true); }));
+  }
+
+  /** The Edge voices for the dropdown: those in the user's languages first, then by language. */
+  edgeVoiceOptions(): Record<string, string> {
+    const list = this.edgeState.status === 'ok' ? [...this.edgeState.voices] : [...BUILT_IN_VOICES];
+    const chosen = this.plugin.edgeVoice();
+    if (!list.some((v) => v.name === chosen)) {
+      list.push({ name: chosen, locale: localeOfVoice(chosen), gender: '' });
+    }
+    const mine = new Set(userLocales().map((l) => l.split(/[-_]/)[0].toLowerCase()));
+    const label = (v: EdgeVoice) => `${voices.languageName(v.locale)} – ${edgeVoiceName(v)}`
+      + (v.gender ? ` (${v.gender.toLowerCase()})` : '');
+    const rank = (v: EdgeVoice) => (mine.has(v.locale.split('-')[0].toLowerCase()) ? 0 : 1);
+    list.sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b)));
+    const options: Record<string, string> = {};
+    for (const v of list) options[v.name] = label(v);
+    return options;
+  }
+
+  edgeVoiceItems(): SettingGroupItem[] {
+    return [
+      {
+        name: 'Voice',
+        desc: 'The Microsoft Edge voice that reads your notes. Choose one in the language of your notes.',
+        aliases: ['edge', 'microsoft'],
+        control: { type: 'dropdown', key: 'edgeVoice', options: this.edgeVoiceOptions() },
+      },
+      {
+        name: 'Listen to this voice',
+        desc: 'Reads a sample sentence with the voice chosen above (online).',
+        aliases: ['test', 'sample', 'try'],
+        action: () => this.plugin.testEdgeVoice(this.plugin.edgeVoice()),
+      },
+      {
+        name: 'Speed',
+        desc: 'At 1, the voice keeps its own pace. A change is heard from the next sentence.',
+        control: {
+          type: 'slider', key: 'speed', min: 0.6, max: 2, step: 0.05, defaultValue: 1,
+          displayFormat: (v: number) => `${v.toFixed(2)}×`,
+        },
       },
     ];
   }

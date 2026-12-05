@@ -17,7 +17,7 @@ export default defineConfig([
     },
     rules: {
       'obsidianmd/ui/sentence-case': ['warn', {
-        brands: ['calibre', 'Piper', 'Obsidian', 'Windows', 'macOS', 'Linux', 'Flatpak'],
+        brands: ['calibre', 'Piper', 'Microsoft Edge', 'Microsoft', 'Edge', 'Obsidian', 'Windows', 'macOS', 'Linux', 'Flatpak'],
       }],
       // src/package.json only marks src as ES modules; the dependencies are
       // in the root package.json.

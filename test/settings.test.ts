@@ -27,7 +27,11 @@ const { ReadAloudSettingTab: Tab, DEFAULT_SETTINGS } = loadBundle<{
 }>(obsidianStub({ PluginSettingTab }));
 
 function tab(engine: EngineState | null, settings: Partial<ReadAloudSettings> = {}): ReadAloudSettingTab {
-  const plugin = { settings: { ...DEFAULT_SETTINGS, ...settings }, calibre: () => ({ label: '/opt/calibre' }) };
+  const plugin = {
+    settings: { ...DEFAULT_SETTINGS, ...settings },
+    calibre: () => ({ label: '/opt/calibre' }),
+    edgeVoice(this: { settings: ReadAloudSettings }) { return this.settings.edgeVoice || 'hu-HU-NoemiNeural'; },
+  };
   // The stand-in plugin has only what the settings tab uses.
   const t = new Tab({} as never, plugin as never);
   if (engine) t.engine = engine;
@@ -99,4 +103,56 @@ test('a changed setting is saved, trimmed', async () => {
   await t.setControlValue('calibreDebug', '  /opt/calibre  ');
   assert.strictEqual(t.plugin.settings.calibreDebug, '/opt/calibre');
   assert.deepStrictEqual([saved, forgot], [1, 1]);
+});
+
+test('Piper is the engine unless Edge is chosen', () => {
+  assert.strictEqual(DEFAULT_SETTINGS.engine, 'piper');
+  const all = rows(tab(null).getSettingDefinitions());
+  const engine = must(all.find((r) => r.control?.key === 'engine'));
+  assert.deepStrictEqual(Object.keys(must(engine.control?.options)), ['piper', 'edge']);
+  assert.ok(all.some((r) => r.name === 'calibre with Piper'));
+  assert.ok(!all.some((r) => r.control?.key === 'edgeVoice'));
+});
+
+for (const state of ['checking', 'error', 'ok'] as const) {
+  test(`with Edge, its voices are offered and nothing of calibre's but the advanced paths (${state})`, () => {
+    const t = tab(null, { engine: 'edge' });
+    if (state === 'error') t.edgeState = { status: 'error', error: 'offline' };
+    if (state === 'ok') {
+      t.edgeState = { status: 'ok', voices: [
+        { name: 'de-DE-KatjaNeural', locale: 'de-DE', gender: 'Female' },
+        { name: 'hu-HU-TamasNeural', locale: 'hu-HU', gender: 'Male' },
+        { name: 'hu-HU-NoemiNeural', locale: 'hu-HU', gender: 'Female' },
+      ] };
+    }
+    const all = rows(t.getSettingDefinitions());
+    for (const r of all) {
+      assert.ok(r.name, 'every row has a name, for search');
+      const kinds = [r.control, r.action, r.render].filter((k) => k !== undefined);
+      assert.ok(kinds.length <= 1, `${r.name}: one of control, action, render`);
+      if (r.control) assert.ok(r.control.key in DEFAULT_SETTINGS, `${r.name}: ${r.control.key} is a setting`);
+    }
+    const headings = new Set(all.map((r) => r.heading));
+    for (const h of ['Speech engine', 'Voice', 'Reading', 'Advanced']) assert.ok(headings.has(h), h);
+    assert.ok(!headings.has('Download voices'));
+    assert.ok(all.some((r) => r.name === 'Microsoft Edge voices'));
+    assert.ok(all.some((r) => r.name === 'Listen to this voice'));
+    assert.ok(all.some((r) => r.name === 'Speed'));
+    const voice = must(all.find((r) => r.control?.key === 'edgeVoice'));
+    const keys = Object.keys(must(voice.control?.options));
+    assert.ok(keys.includes('hu-HU-NoemiNeural') && keys.includes('hu-HU-TamasNeural'), keys.join());
+    assert.strictEqual(t.getControlValue('edgeVoice'), 'hu-HU-NoemiNeural');
+  });
+}
+
+test('changing the engine stops reading and redraws the settings', async () => {
+  const t = tab(null);
+  let changed = 0;
+  t.plugin.saveSettings = async () => {};
+  t.plugin.engineChanged = () => { changed++; };
+  const before = (t as unknown as { updates: number }).updates;
+  await t.setControlValue('engine', 'edge');
+  assert.strictEqual(t.plugin.settings.engine, 'edge');
+  assert.strictEqual(changed, 1);
+  assert.strictEqual((t as unknown as { updates: number }).updates, before + 1);
 });

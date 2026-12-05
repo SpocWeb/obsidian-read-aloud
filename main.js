@@ -631,6 +631,693 @@ function toFloat32(pcm) {
   return samples;
 }
 
+// src/edge-client.ts
+var crypto = __toESM(require("crypto"));
+var http = __toESM(require("http"));
+var https = __toESM(require("https"));
+var zlib = __toESM(require("zlib"));
+
+// src/edge-token.ts
+var TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+var WIN_EPOCH = 11644473600;
+var SHA256_INITIAL = [
+  1779033703,
+  3144134277,
+  1013904242,
+  2773480762,
+  1359893119,
+  2600822924,
+  528734635,
+  1541459225
+];
+var SHA256_STATE = [
+  4255104674,
+  2435071207,
+  3192492180,
+  3442351626,
+  1811967817,
+  79508907,
+  4272990180,
+  66059218
+];
+var SHA256_SCHEDULE = [
+  3945054110,
+  358115615,
+  2696978146,
+  217723578,
+  2787307148,
+  3520959633,
+  3235718560,
+  4192668342,
+  4039316851,
+  1884868174,
+  1904797190,
+  15051571,
+  3529027680,
+  1920361828
+];
+var K = [
+  1116352408,
+  1899447441,
+  3049323471,
+  3921009573,
+  961987163,
+  1508970993,
+  2453635748,
+  2870763221,
+  3624381080,
+  310598401,
+  607225278,
+  1426881987,
+  1925078388,
+  2162078206,
+  2614888103,
+  3248222580,
+  3835390401,
+  4022224774,
+  264347078,
+  604807628,
+  770255983,
+  1249150122,
+  1555081692,
+  1996064986,
+  2554220882,
+  2821834349,
+  2952996808,
+  3210313671,
+  3336571891,
+  3584528711,
+  113926993,
+  338241895,
+  666307205,
+  773529912,
+  1294757372,
+  1396182291,
+  1695183700,
+  1986661051,
+  2177026350,
+  2456956037,
+  2730485921,
+  2820302411,
+  3259730800,
+  3345764771,
+  3516065817,
+  3600352804,
+  4094571909,
+  275423344,
+  430227734,
+  506948616,
+  659060556,
+  883997877,
+  958139571,
+  1322822218,
+  1537002063,
+  1747873779,
+  1955562222,
+  2024104815,
+  2227730452,
+  2361852424,
+  2428436474,
+  2756734187,
+  3204031479,
+  3329325298
+];
+var SHA256_ADJUSTMENT = 3386640039;
+var K_FIRST_BLOCK = [...K.slice(0, 14), SHA256_ADJUSTMENT, ...K.slice(15)];
+var SIGMA0_ADJUSTMENT = 94112640;
+var SIGMA1_ADJUSTMENT = 758464;
+var CS64_COEFFICIENTS = [
+  [3895366065, 3005677776],
+  [1155409094, 2296378653],
+  [1005282748, 693190712],
+  [3365689651, 3005795295],
+  [2367603217, 3557143765],
+  [827258325, 652566332],
+  [3911487921, 1618477510],
+  [4037392853, 2192753147],
+  [101076211, 4199654362],
+  [3665427040, 545047652],
+  [3201434976, 1010595059],
+  [2314848760, 3536931681],
+  [905590982, 3137643201],
+  [3410617286, 3311559015]
+];
+var CS64_FACTOR = 2190031155;
+var CS64_ADJUSTMENT0 = 4076407578;
+var CS64_ADJUSTMENT1 = 186253312;
+var u32 = (x) => x >>> 0;
+var mul = (a, b) => Math.imul(a, b) >>> 0;
+var rotr = (x, n) => (x >>> n | x << 32 - n) >>> 0;
+var rol16 = (x) => (x << 16 | x >>> 16) >>> 0;
+var sigma0 = (x) => u32(rotr(x, 7) ^ rotr(x, 18) ^ x >>> 3);
+var sigma1 = (x) => u32(rotr(x, 17) ^ rotr(x, 19) ^ x >>> 10);
+function rounds(state, w, firstRound = 0) {
+  const k = firstRound === 14 ? K_FIRST_BLOCK : K;
+  let [a, b, c, d, e, f, g, h] = state;
+  for (let i = firstRound; i < 64; i++) {
+    const t1 = h + u32(rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + u32(g ^ e & (f ^ g)) + k[i] + w[i];
+    const t2 = u32(rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + u32(a & b | c & (a | b));
+    h = g;
+    g = f;
+    f = e;
+    e = u32(d + t1);
+    d = c;
+    c = b;
+    b = a;
+    a = u32(t1 + t2);
+  }
+  return [a, b, c, d, e, f, g, h];
+}
+function expand(w, firstWord = 16) {
+  for (let i = firstWord; i < 64; i++) w.push(u32(sigma1(w[i - 2]) + w[i - 7] + sigma0(w[i - 15]) + w[i - 16]));
+}
+function initialState(data) {
+  const w = new Array(14).fill(0);
+  w.push(data[0] << 16 | data[1] << 8 | data[2]);
+  w.push(u32(data[3] << 24 | data[4] << 16 | data[5] << 8 | data[6]));
+  for (let i = 16; i < 30; i++) {
+    let value = SHA256_SCHEDULE[i - 16];
+    if (i - 2 >= 14) value += i === 16 ? u32(sigma1(w[i - 2]) ^ SIGMA1_ADJUSTMENT) : sigma1(w[i - 2]);
+    if (i - 7 >= 14) value += w[i - 7];
+    if (i - 15 >= 14) value += i === 29 ? u32(sigma0(w[i - 15]) ^ SIGMA0_ADJUSTMENT) : sigma0(w[i - 15]);
+    w.push(u32(value));
+  }
+  w.push(u32(sigma1(w[28]) + w[23] + sigma0(w[15]) + w[14] + SHA256_ADJUSTMENT - K[14]));
+  expand(w, 31);
+  const working = rounds(SHA256_STATE, w, 14);
+  return SHA256_INITIAL.map((x, i) => u32(x + working[i]));
+}
+function sha256Digest(data) {
+  if (data.length < 7) throw new Error("The token salt must have at least seven bytes.");
+  const length = 57 + data.length;
+  const zeros = ((55 - length) % 64 + 64) % 64;
+  const padded = new Uint8Array(data.length - 7 + 1 + zeros + 8);
+  padded.set(data.subarray(7));
+  padded[data.length - 7] = 128;
+  const view = new DataView(padded.buffer);
+  view.setBigUint64(padded.length - 8, BigInt(length * 8));
+  let state = initialState(data);
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    const w = [];
+    for (let i = 0; i < 16; i++) w.push(view.getUint32(offset + i * 4));
+    expand(w);
+    const working = rounds(state, w);
+    state = state.map((x, i) => u32(x + working[i]));
+  }
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  state.forEach((x, i) => outView.setUint32(i * 4, x));
+  return out;
+}
+function wordsLe4Even(data) {
+  const padded = new Uint8Array(Math.ceil(data.length / 4) * 4);
+  padded.set(data);
+  const view = new DataView(padded.buffer);
+  const words = [];
+  for (let i = 0; i < padded.length; i += 4) words.push(view.getUint32(i, true));
+  if (words.length % 2) words.push(0);
+  return words;
+}
+function cs64Digest(data, digest) {
+  const dv = new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
+  const keyA = u32(dv.getUint32(0, true) | 1);
+  const keyB = u32(dv.getUint32(4, true) | 1);
+  const factors = [mul(keyA, CS64_FACTOR), mul(keyB, CS64_FACTOR)];
+  const terms = CS64_COEFFICIENTS.map(([coefficient], i) => mul(coefficient, factors[i % 2]));
+  const offsets = CS64_COEFFICIENTS.map(([, offset]) => offset);
+  const prefixed = new Uint8Array(data.length + 1);
+  prefixed.set(data, 1);
+  wordsLe4Even(prefixed).forEach((word, i) => {
+    let term = mul(word, i % 2 === 0 ? keyA : keyB);
+    let offset = mul(rol16(word), i % 2 === 0 ? 4010109435 : 3273069531);
+    if (i === 0) {
+      term += mul(CS64_ADJUSTMENT0, factors[0]);
+      offset += CS64_ADJUSTMENT1;
+    }
+    terms.push(u32(term));
+    offsets.push(u32(offset));
+  });
+  let swapAcc = 0;
+  let swapLast = 0;
+  let state = 0;
+  let acc = 0;
+  for (let i = 0; i < terms.length; i += 2) {
+    const x = terms[i];
+    const y = terms[i + 1];
+    let t = rol16(u32(offsets[i] + x));
+    let q = mul(t, 1995771700);
+    swapAcc += u32(mul(rol16(q), 3287280279) + q);
+    t = rol16(u32(offsets[i + 1] + y));
+    q = mul(t, 411160124);
+    swapLast = u32(mul(rol16(q), 901586633) + q);
+    swapAcc = u32(swapAcc + swapLast);
+    state = u32(mul(state, keyA) + x);
+    state = mul(rol16(state), 3482890513);
+    state = mul(rol16(state), 2265471903);
+    state = mul(rol16(state), 315537773);
+    state = mul(rol16(state), 629022083);
+    acc += state;
+    t = u32(mul(state, keyB) + y);
+    t = mul(rol16(t), 2725517045);
+    t = mul(rol16(t), 3548616447);
+    state = mul(rol16(mul(rol16(t), 2090019721)), 3215236969);
+    acc = u32(acc + state);
+  }
+  return [u32(swapLast ^ state), u32(swapAcc ^ acc)];
+}
+var hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+var cached = null;
+function secMsGec(unixSeconds) {
+  let seconds = Math.floor(unixSeconds) + WIN_EPOCH;
+  seconds -= seconds % 300;
+  const ticks = (BigInt(seconds) * 10000000n).toString();
+  if (cached && cached.ticks === ticks) return cached.token;
+  const data = new TextEncoder().encode(ticks + TRUSTED_CLIENT_TOKEN);
+  const digest = sha256Digest(data);
+  const [first, second] = cs64Digest(data, digest);
+  const cs64 = new Uint8Array(8);
+  const view = new DataView(cs64.buffer);
+  view.setUint32(0, first, true);
+  view.setUint32(4, second, true);
+  const token = `${hex(cs64)}-${hex(digest)}`;
+  cached = { ticks, token };
+  return token;
+}
+
+// src/edge-client.ts
+var BASE_URL = "speech.platform.bing.com/consumer/speech/synthesize/readaloud";
+var WSS_URL = `wss://${BASE_URL}/edge/v1?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}`;
+var VOICE_LIST_URL = `https://${BASE_URL}/voices/list?trustedclienttoken=${TRUSTED_CLIENT_TOKEN}`;
+var CHROMIUM_FULL_VERSION = "143.0.3650.75";
+var CHROMIUM_MAJOR_VERSION = CHROMIUM_FULL_VERSION.split(".")[0];
+var SEC_MS_GEC_VERSION = `2-${CHROMIUM_FULL_VERSION}`;
+var BASE_HEADERS = {
+  "User-Agent": `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROMIUM_MAJOR_VERSION}.0.0.0 Safari/537.36 Edg/${CHROMIUM_MAJOR_VERSION}.0.0.0`,
+  "Accept-Encoding": "gzip, deflate, br",
+  "Accept-Language": "en-US,en;q=0.9"
+};
+var WSS_HEADERS = {
+  "Pragma": "no-cache",
+  "Cache-Control": "no-cache",
+  "Origin": "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold",
+  ...BASE_HEADERS
+};
+var VOICE_HEADERS = {
+  "Authority": "speech.platform.bing.com",
+  "Sec-CH-UA": `" Not;A Brand";v="99", "Microsoft Edge";v="${CHROMIUM_MAJOR_VERSION}", "Chromium";v="${CHROMIUM_MAJOR_VERSION}"`,
+  "Sec-CH-UA-Mobile": "?0",
+  "Accept": "*/*",
+  "Sec-Fetch-Site": "none",
+  "Sec-Fetch-Mode": "cors",
+  "Sec-Fetch-Dest": "empty",
+  ...BASE_HEADERS
+};
+var HUNGARIAN_VOICE = "hu-HU-NoemiNeural";
+var FALLBACK_VOICE = "en-US-EmmaMultilingualNeural";
+var BUILT_IN_VOICES = [
+  { name: "hu-HU-NoemiNeural", locale: "hu-HU", gender: "Female" },
+  { name: "hu-HU-TamasNeural", locale: "hu-HU", gender: "Male" },
+  { name: "en-US-EmmaMultilingualNeural", locale: "en-US", gender: "Female" },
+  { name: "en-US-AndrewMultilingualNeural", locale: "en-US", gender: "Male" },
+  { name: "en-GB-SoniaNeural", locale: "en-GB", gender: "Female" }
+];
+var PREFERRED = {
+  hu: HUNGARIAN_VOICE,
+  en: FALLBACK_VOICE
+};
+function edgeVoiceName(v) {
+  let name = v.name.startsWith(v.locale + "-") ? v.name.slice(v.locale.length + 1) : v.name;
+  name = name.replace(/Neural$/, "");
+  const words = name.split(/(?<=[a-z])(?=[A-Z])/);
+  return [words[0], ...words.slice(1).map((w) => w.toLowerCase())].join(" ");
+}
+function chooseEdgeVoice(list, chosen, locales) {
+  if (chosen) return chosen;
+  for (const locale of locales) {
+    const [language, country] = locale.split(/[-_]/);
+    const preferred = PREFERRED[language.toLowerCase()];
+    if (preferred) return preferred;
+    const exact = country && list.find((v) => v.locale.toLowerCase() === `${language}-${country}`.toLowerCase());
+    if (exact) return exact.name;
+    const same = list.find((v) => v.locale.split("-")[0].toLowerCase() === language.toLowerCase());
+    if (same) return same.name;
+  }
+  return FALLBACK_VOICE;
+}
+function localeOfVoice(name) {
+  const m = /^([a-z]{2,3}-[A-Za-z]{2,4}(?:-[A-Za-z]+)?)-[A-Z]/.exec(name);
+  return m ? m[1] : "";
+}
+function cleanText(text) {
+  return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, " ");
+}
+function escapeXml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function prosodyRate(speed) {
+  const percent = Math.round((speed - 1) * 100);
+  return (percent < 0 ? "-" : "+") + Math.abs(percent) + "%";
+}
+function dateString(date) {
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const two = (n) => String(n).padStart(2, "0");
+  return `${days[date.getUTCDay()]} ${months[date.getUTCMonth()]} ${two(date.getUTCDate())} ${date.getUTCFullYear()} ${two(date.getUTCHours())}:${two(date.getUTCMinutes())}:${two(date.getUTCSeconds())} GMT+0000 (Coordinated Universal Time)`;
+}
+function configMessage(date) {
+  return `X-Timestamp:${dateString(date)}\r
+Content-Type:application/json; charset=utf-8\r
+Path:speech.config\r
+\r
+{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r
+`;
+}
+function ssmlMessage(requestId, date, voice, speed, text) {
+  return `X-RequestId:${requestId}\r
+Content-Type:application/ssml+xml\r
+X-Timestamp:${dateString(date)}Z\r
+Path:ssml\r
+\r
+<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='${escapeXml(voice)}'><prosody pitch='+0Hz' rate='${prosodyRate(speed)}' volume='+0%'>` + escapeXml(cleanText(text)) + "</prosody></voice></speak>";
+}
+function parseHeaders(text) {
+  const headers = /* @__PURE__ */ new Map();
+  for (const line of text.split("\r\n")) {
+    const colon = line.indexOf(":");
+    if (colon > 0) headers.set(line.slice(0, colon), line.slice(colon + 1));
+  }
+  return headers;
+}
+var ServiceError = class extends Error {
+  constructor(message, status, date) {
+    super(message);
+    this.status = status;
+    this.date = date;
+  }
+};
+var WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+function frame(opcode, payload) {
+  const mask2 = crypto.randomBytes(4);
+  const n = payload.length;
+  const head = n < 126 ? 2 : n < 65536 ? 4 : 10;
+  const out = Buffer.alloc(head + 4 + n);
+  out[0] = 128 | opcode;
+  if (n < 126) {
+    out[1] = 128 | n;
+  } else if (n < 65536) {
+    out[1] = 128 | 126;
+    out.writeUInt16BE(n, 2);
+  } else {
+    out[1] = 128 | 127;
+    out.writeBigUInt64BE(BigInt(n), 2);
+  }
+  mask2.copy(out, head);
+  for (let i = 0; i < n; i++) out[head + 4 + i] = payload[i] ^ mask2[i & 3];
+  return out;
+}
+function openSocket(url, headers, h) {
+  const u = new URL(url);
+  const secure = u.protocol === "wss:";
+  const key = crypto.randomBytes(16).toString("base64");
+  let socket = null;
+  let ended = false;
+  const end = (err) => {
+    if (ended) return;
+    ended = true;
+    if (socket) socket.destroy();
+    h.onEnd(err);
+  };
+  const options = {
+    hostname: u.hostname,
+    port: u.port || (secure ? 443 : 80),
+    path: u.pathname + u.search,
+    method: "GET",
+    headers: {
+      ...headers,
+      "Connection": "Upgrade",
+      "Upgrade": "websocket",
+      "Sec-WebSocket-Key": key,
+      "Sec-WebSocket-Version": "13"
+    }
+  };
+  const req = secure ? https.request(options) : http.request(options);
+  req.on("error", (err) => end(new ServiceError(err.message)));
+  req.on("response", (res) => {
+    res.resume();
+    const date = typeof res.headers.date === "string" ? res.headers.date : void 0;
+    end(new ServiceError(`The speech service refused the connection (HTTP ${res.statusCode}).`, res.statusCode, date));
+  });
+  req.on("upgrade", (res, sock, head) => {
+    socket = sock;
+    const expected = crypto.createHash("sha1").update(key + WS_GUID).digest("base64");
+    if (res.headers["sec-websocket-accept"] !== expected) {
+      end(new ServiceError("The speech service answered with an invalid WebSocket handshake."));
+      return;
+    }
+    sock.setNoDelay(true);
+    let buffer = head.length ? Buffer.from(head) : Buffer.alloc(0);
+    let fragments = [];
+    let fragmentOpcode = 0;
+    const parse = () => {
+      for (; ; ) {
+        if (buffer.length < 2) return;
+        const fin = (buffer[0] & 128) !== 0;
+        const opcode = buffer[0] & 15;
+        const masked = (buffer[1] & 128) !== 0;
+        let length = buffer[1] & 127;
+        let offset = 2;
+        if (length === 126) {
+          if (buffer.length < 4) return;
+          length = buffer.readUInt16BE(2);
+          offset = 4;
+        } else if (length === 127) {
+          if (buffer.length < 10) return;
+          length = Number(buffer.readBigUInt64BE(2));
+          offset = 10;
+        }
+        const maskAt = offset;
+        if (masked) offset += 4;
+        if (buffer.length < offset + length) return;
+        let payload = buffer.subarray(offset, offset + length);
+        if (masked) {
+          payload = Buffer.from(payload);
+          for (let i = 0; i < payload.length; i++) payload[i] ^= buffer[maskAt + (i & 3)];
+        }
+        buffer = buffer.subarray(offset + length);
+        if (opcode === 8) {
+          end();
+          return;
+        } else if (opcode === 9) {
+          if (!ended) sock.write(frame(10, payload));
+        } else if (opcode === 0 || opcode === 1 || opcode === 2) {
+          if (opcode !== 0) {
+            fragmentOpcode = opcode;
+            fragments = [];
+          }
+          fragments.push(payload);
+          if (fin) {
+            const data = fragments.length === 1 ? fragments[0] : Buffer.concat(fragments);
+            fragments = [];
+            if (fragmentOpcode === 1) h.onText(data.toString("utf8"));
+            else h.onBinary(Buffer.from(data));
+            if (ended) return;
+          }
+        }
+      }
+    };
+    sock.on("data", (data) => {
+      buffer = buffer.length ? Buffer.concat([buffer, data]) : data;
+      parse();
+    });
+    sock.on("error", (err) => end(new ServiceError(err.message)));
+    sock.on("close", () => end());
+    h.onOpen();
+    if (buffer.length) parse();
+  });
+  req.end();
+  return {
+    send(text) {
+      if (socket && !ended) socket.write(frame(1, Buffer.from(text, "utf8")));
+    },
+    close() {
+      if (ended) return;
+      if (socket) {
+        try {
+          socket.write(frame(8, Buffer.from([3, 232])));
+        } catch {
+        }
+      } else {
+        req.destroy();
+      }
+      end();
+    }
+  };
+}
+function trimEnd(samples, rate, keep = 0.3, threshold = 0.01) {
+  let last = samples.length - 1;
+  while (last >= 0 && Math.abs(samples[last]) < threshold) last--;
+  if (last < 0) return samples;
+  const end = Math.min(samples.length, last + 1 + Math.round(keep * rate));
+  return end < samples.length ? samples.subarray(0, end) : samples;
+}
+var clockSkew = 0;
+function muidCookie() {
+  return `muid=${crypto.randomBytes(16).toString("hex").toUpperCase()};`;
+}
+function now() {
+  return Date.now() / 1e3 + clockSkew;
+}
+function adjustClock(err) {
+  if (err.status !== 403 || !err.date) return false;
+  const server = Date.parse(err.date);
+  if (Number.isNaN(server)) return false;
+  clockSkew += server / 1e3 - now();
+  return true;
+}
+var EdgeClient = class {
+  constructor({ decode, onAudio, onError, timers = window, timeoutSeconds = 15, url = WSS_URL }) {
+    this.voice = HUNGARIAN_VOICE;
+    this.speed = 1;
+    this.jobs = /* @__PURE__ */ new Map();
+    this.decode = decode;
+    this.onAudio = onAudio;
+    this.onError = onError;
+    this.timers = timers;
+    this.timeoutMs = timeoutSeconds * 1e3;
+    this.url = url;
+  }
+  /** The voice and speed of the sentences asked for from now on. */
+  setVoice(voice, speed) {
+    this.voice = voice;
+    this.speed = speed;
+  }
+  /** Asks for a sentence; its audio comes to `onAudio`, a failure to `onError` with { id }. */
+  speak(id, text) {
+    const job = { id, socket: null, timer: void 0, done: false };
+    this.jobs.set(id, job);
+    job.timer = this.timers.setTimeout(() => {
+      this.fail(job, new Error(`Microsoft's speech service did not answer in ${this.timeoutMs / 1e3} seconds.`));
+    }, this.timeoutMs);
+    this.connect(job, text, this.voice, this.speed, false);
+  }
+  connect(job, text, voice, speed, retried) {
+    const audio = [];
+    let finished = false;
+    const url = `${this.url}&ConnectionId=${crypto.randomUUID().replace(/-/g, "")}&Sec-MS-GEC=${secMsGec(now())}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}`;
+    job.socket = openSocket(url, { ...WSS_HEADERS, Cookie: muidCookie() }, {
+      onOpen: () => {
+        const date = new Date(now() * 1e3);
+        job.socket?.send(configMessage(date));
+        job.socket?.send(ssmlMessage(crypto.randomUUID().replace(/-/g, ""), date, voice, speed, text));
+      },
+      onText: (message) => {
+        const split = message.indexOf("\r\n\r\n");
+        const path4 = parseHeaders(split === -1 ? message : message.slice(0, split)).get("Path");
+        if (path4 !== "turn.end") return;
+        finished = true;
+        job.socket?.close();
+        void this.deliver(job, audio);
+      },
+      onBinary: (data) => {
+        if (data.length < 2) return;
+        const headerLength = data.readUInt16BE(0);
+        if (headerLength + 2 > data.length) return;
+        const headers = parseHeaders(data.subarray(2, 2 + headerLength).toString("utf8"));
+        if (headers.get("Path") !== "audio" || headers.get("Content-Type") !== "audio/mpeg") return;
+        const body = data.subarray(2 + headerLength);
+        if (body.length) audio.push(body);
+      },
+      onEnd: (err) => {
+        if (finished || job.done) return;
+        if (err && !retried && adjustClock(err)) {
+          this.connect(job, text, voice, speed, true);
+          return;
+        }
+        this.fail(job, new Error(err ? `Could not reach Microsoft's speech service: ${err.message}` : "Microsoft's speech service closed the connection before the sentence was finished."));
+      }
+    });
+  }
+  async deliver(job, audio) {
+    if (job.done) return;
+    const mp3 = Buffer.concat(audio);
+    let decoded = { samples: new Float32Array(0), rate: 24e3 };
+    if (mp3.length) {
+      try {
+        const copy = mp3.buffer.slice(mp3.byteOffset, mp3.byteOffset + mp3.length);
+        decoded = await this.decode(copy);
+      } catch (err) {
+        this.fail(job, new Error(`Could not decode the audio: ${err instanceof Error ? err.message : String(err)}`));
+        return;
+      }
+    }
+    if (job.done) return;
+    this.finish(job);
+    this.onAudio(job.id, trimEnd(decoded.samples, decoded.rate), decoded.rate, true);
+  }
+  finish(job) {
+    job.done = true;
+    this.timers.clearTimeout(job.timer);
+    if (this.jobs.get(job.id) === job) this.jobs.delete(job.id);
+  }
+  fail(job, err) {
+    if (job.done) return;
+    this.finish(job);
+    job.socket?.close();
+    this.onError(err, { id: job.id });
+  }
+  /** Drops every sentence asked for and not yet delivered. */
+  cancel() {
+    for (const job of [...this.jobs.values()]) {
+      this.finish(job);
+      job.socket?.close();
+    }
+  }
+  stop() {
+    this.cancel();
+  }
+};
+function fetchEdgeVoices(retried = false) {
+  const url = `${VOICE_LIST_URL}&Sec-MS-GEC=${secMsGec(now())}&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}`;
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { ...VOICE_HEADERS, Cookie: muidCookie() } }, (res) => {
+      const date = typeof res.headers.date === "string" ? res.headers.date : void 0;
+      if (res.statusCode !== 200) {
+        res.resume();
+        const err = new ServiceError(`The voice list could not be loaded (HTTP ${res.statusCode}).`, res.statusCode, date);
+        if (!retried && adjustClock(err)) fetchEdgeVoices(true).then(resolve, reject);
+        else reject(err);
+        return;
+      }
+      const encoding = String(res.headers["content-encoding"] || "");
+      const stream = encoding === "gzip" ? res.pipe(zlib.createGunzip()) : encoding === "deflate" ? res.pipe(zlib.createInflate()) : encoding === "br" ? res.pipe(zlib.createBrotliDecompress()) : res;
+      const parts = [];
+      stream.on("data", (d) => parts.push(d));
+      stream.on("error", (err) => reject(err));
+      stream.on("end", () => {
+        try {
+          const list = JSON.parse(Buffer.concat(parts).toString("utf8"));
+          if (!Array.isArray(list)) throw new Error("The voice list is not a list.");
+          const voices = [];
+          for (const entry of list) {
+            if (typeof entry.ShortName !== "string" || typeof entry.Locale !== "string") continue;
+            voices.push({
+              name: entry.ShortName,
+              locale: entry.Locale,
+              gender: typeof entry.Gender === "string" ? entry.Gender : ""
+            });
+          }
+          if (!voices.length) throw new Error("The voice list is empty.");
+          resolve(voices);
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+    });
+    req.on("error", (err) => reject(new Error(`Could not reach Microsoft's speech service: ${err.message}`)));
+    req.setTimeout(15e3, () => req.destroy(new Error("no answer in 15 seconds")));
+  });
+}
+
 // src/calibre.ts
 var fs2 = __toESM(require("fs"));
 var os = __toESM(require("os"));
@@ -831,7 +1518,7 @@ function readingRange(view) {
 }
 
 // HELP.md
-var HELP_default = '# Read Aloud \u2013 user guide\n\nRead Aloud reads the open note aloud, sentence by sentence, and softly\nhighlights the sentence being read. The voice is **Piper**, a neural text-to-speech\nengine that runs on your own computer: no internet connection is needed\nwhile reading, and your notes never leave your computer.\n\nRead Aloud works on **Windows, macOS and Linux** desktops (not on phones or\ntablets), with **Obsidian 1.13.1 or newer** (Settings \u2192 About shows your\nversion; update it there if needed). Setting it up takes three steps:\n\n1. Install calibre, which brings Piper with it.\n2. Install the plugin in your vault.\n3. Download a voice in the plugin\'s settings.\n\n## Why calibre?\n\nPiper exists for Windows, macOS and Linux as a program of its own too, but\nRead Aloud uses the Piper built into **calibre**, the free e-book manager\n(calibre-ebook.com). calibre has a one-click installer on every system,\nkeeps Piper up to date, and knows where to download voices from, in 58\nlanguages. You don\'t have to use calibre itself for anything; it only has\nto be installed. If you already listen to books with calibre\'s e-book\nviewer, Read Aloud uses the same voices.\n\n**calibre 8.8 or newer** is needed (from August 2025); the newest version is\nbest.\n\n## 1. Install calibre\n\n### Windows\n\n1. Go to calibre-ebook.com/download_windows and download the installer\n   (*calibre 64bit*).\n2. Run it and click through with the default settings. calibre goes to\n   `C:\\Program Files\\Calibre2`, where Read Aloud finds it by itself.\n\n**Portable calibre** (e.g. on a USB drive or without admin rights) works\ntoo, but Read Aloud cannot find it by itself: enter the full path of its\n`calibre-debug.exe` in the settings, under *Advanced \u2192 Path of\ncalibre-debug*, e.g. `D:\\Calibre Portable\\Calibre\\calibre-debug.exe`.\n\n### macOS\n\n1. Go to calibre-ebook.com/download_osx and download the `.dmg` file.\n2. Open it and drag **calibre** into **Applications**.\n3. Start calibre once from Applications, so macOS lets it run. After that\n   you can close it.\n\nRead Aloud finds calibre in `/Applications` (or in `Applications` in your\nhome folder).\n\n### Linux\n\nMost distributions\' own calibre packages are **too old** (Debian 13 and\nUbuntu 24.04, for example, have calibre versions without the built-in\nPiper). Check with `calibre --version` in a terminal: if it says 8.8 or\nmore, you are done. Otherwise use one of these:\n\n**Official installer (recommended).** In a terminal:\n\n```bash\nsudo -v && wget -nv -O- https://download.calibre-ebook.com/linux-installer.sh | sudo sh /dev/stdin\n```\n\nThis puts calibre in `/opt/calibre`, and running it again later updates it.\nIf it complains about missing libraries, install them first; on\nDebian/Ubuntu:\n\n```bash\nsudo apt install wget xz-utils xdg-utils libegl1 libopengl0 libxcb-cursor0\n```\n\nWithout admin rights, calibre can go into your home folder instead:\n\n```bash\nwget -nv -O- https://download.calibre-ebook.com/linux-installer.sh | sh /dev/stdin install_dir=~/calibre-bin isolated=y\n```\n\n**Flatpak** (from Flathub):\n\n```bash\nflatpak install flathub com.calibre_ebook.calibre\n```\n\nRead Aloud finds calibre in any of these places by itself.\n\n**If Obsidian itself is a Flatpak:** Obsidian\'s sandbox cannot start\nprograms outside it unless you allow it. Allow it once with:\n\n```bash\nflatpak override --user --talk-name=org.freedesktop.Flatpak md.obsidian.Obsidian\n```\n\nThen restart Obsidian. (The AppImage or `.deb` version of Obsidian needs\nnone of this.)\n\n## 2. Install the plugin\n\nRead Aloud is not in Obsidian\'s community plugin list, so it is installed\nby hand:\n\n1. In your vault, open the hidden `.obsidian` folder, then `plugins` in it\n   (create `plugins` if it is not there). Hidden folders are shown with\n   Ctrl+H in most Linux file managers and Cmd+Shift+. in the macOS Finder;\n   on Windows, `.obsidian` is visible as it is.\n2. In it, create a folder named `read-aloud`.\n3. Put these three files from the plugin\'s GitHub page\n   (github.com/laszlorepassy/obsidian-read-aloud) into that folder:\n   `main.js`, `manifest.json` and `styles.css`.\n4. In Obsidian: **Settings \u2192 Community plugins**. If community plugins are\n   off, turn them on ("Turn on community plugins"). Click the refresh\n   button next to *Installed plugins*, then turn on **Read Aloud**.\n\nTo update the plugin later, replace the three files, then turn Read Aloud\noff and on again (or restart Obsidian).\n\n## 3. Download a voice\n\nOpen **Settings \u2192 Read Aloud**.\n\n1. Under **Speech engine**, a \u2713 with calibre\'s version shows that calibre\n   was found. If it shows \u2717, see Troubleshooting.\n2. Under **Download voices**, choose a **language**. Read Aloud offers the\n   language of your system first.\n3. Choose a **voice to download** and click **Download**. Voices are\n   20\u2013120 MB; the progress is shown under the voice.\n   - Quality: *medium* is a good balance of sound and speed; *high* sounds\n     a bit better but is slower; *low* and *x low* are the smallest.\n   - A \u2713 after a name means that voice is already installed.\n4. The voice just downloaded becomes the one that reads. Click **Listen\n   to this voice** to hear it.\n\nYou can download as many voices as you like and switch between them under\n**Voice**. The voices are stored in calibre\'s own folder, so calibre\'s\ne-book viewer can use them too, and they need downloading only once per\ncomputer.\n\n## Reading\n\n### Starting\n\n- **Speaker icon** in the left ribbon: starts at the cursor.\n- **Right-click** in the text \u2192 **Read aloud from here**: starts at the\n  sentence you clicked.\n- **Command palette** (Ctrl+P, Cmd+P on a Mac):\n  - *Read Aloud: Read from the cursor*\n  - *Read Aloud: Read note from the start*\n\nIn reading view, reading starts at the top of the screen.\n\nThe first start takes a few seconds while calibre starts and the voice\nloads; meanwhile the status bar shows "Starting\u2026". After that, reading\nstarts almost immediately, and the next sentence is prepared while the\ncurrent one is read, so there are no waits between them.\n\n### Controls while reading\n\nWhile reading, the controls appear in the status bar at the bottom right:\n\n| Button | What it does |\n|---|---|\n| \u2039 | Back one sentence (or, more than two seconds into a sentence, to its start) |\n| \u23F8 / \u25B6 | Pause / resume |\n| \u203A | Forward one sentence |\n| \u23F9 | Stop |\n\nThe speaker icon in the ribbon also pauses and resumes.\n\nThese are commands too, and you can give them hotkeys under\n**Settings \u2192 Hotkeys** (search for "Read Aloud"):\n\n- *Pause / resume*\n- *Stop reading*\n- *Next sentence* / *Previous sentence*\n- *Next paragraph* / *Previous paragraph* \u2013 skips to the start of the next\n  paragraph, or back to the start of the previous one\n\nTip: Ctrl+Alt+Space for pause/resume, Ctrl+Alt+\u2192 / Ctrl+Alt+\u2190 for next and\nprevious sentence, and Ctrl+Alt+\u2193 / Ctrl+Alt+\u2191 for next and previous\nparagraph work well.\n\n### What is read, and what is not\n\nParagraphs, headings, list items, quotes and table rows are read, sentence\nby sentence. An unusually long sentence is cut at commas (at 300\ncharacters by default), so reading never slows down.\n\nLeft out:\n\n- the properties at the top of the note (front matter),\n- code blocks, math and `%% comments %%`,\n- embedded images and notes,\n- link addresses (the link text is read),\n- Markdown syntax (`**`, `#`, `-` and so on).\n\n### Editing while reading\n\nYou can keep typing in the note while it is read: the highlight and the\nreading position move along with your edits.\n\nIn reading view, the sentence is highlighted in the rendered text too. Opening another note in the\nsame tab stops reading.\n\n## Settings\n\nAll of these can also be found with the search box at the top of\nObsidian\'s settings.\n\n**Speech engine**\n\n- **calibre with Piper** \u2013 whether calibre was found, and which version.\n  *Check again* looks again, e.g. after installing or updating calibre.\n\n**Voice**\n\n- **Voice** \u2013 the installed voice that reads.\n- **Listen to this voice** \u2013 click it to hear a sample sentence.\n- **Speed** \u2013 1 is the voice\'s own pace. Changing it while reading reloads\n  the voice, which causes a short pause.\n\n**Download voices** \u2013 see step 3.\n\n**Reading**\n\n- **Longest piece spoken at once** \u2013 a sentence longer than this many\n  characters is cut at commas.\n- **Pause between paragraphs** \u2013 in seconds; sentences within a paragraph\n  follow each other with Piper\'s own short pause.\n- **Scroll along** \u2013 keeps the sentence being read on screen.\n\n**Advanced** \u2013 both can be left empty:\n\n- **Path of calibre-debug** \u2013 for calibre in an unusual place, such as the\n  portable version on Windows.\n- **Voices folder** \u2013 where the voices are kept; empty means calibre\'s own\n  folder, which is shown under *Speech engine*. Piper voices from\n  anywhere else (an `.onnx` file together with its `.onnx.json`) can be\n  copied into this folder too; they then appear under **Voice**.\n\n## Troubleshooting\n\n**"calibre was not found"** \u2013 calibre is not installed, or not in its usual\nplace. Install it as in step 1, then click *Check\nagain* in the settings. For portable or unusual installs, enter the path of\n`calibre-debug` (`calibre-debug.exe` on Windows) under *Advanced*.\n\n**"calibre \u2026 has no built-in Piper; Read Aloud needs calibre 8.8 or\nnewer"** \u2013 update calibre. On Linux, a distribution package is usually the\ncause: use the official installer or Flatpak instead (see\nLinux).\n\n**"No voice is installed yet"** \u2013 download one under *Download voices*.\n\n**The download fails** \u2013 it needs an internet connection to\nhuggingface.co. A firewall or proxy may block it. You can also download a\nvoice by hand from huggingface.co/rhasspy/piper-voices (both the `.onnx`\nand the `.onnx.json` file) and copy them into the voices folder.\n\n**"Piper did not start"** or **"Piper stopped"** \u2013 the message shows\ncalibre\'s own error below. Try *Check again*; if it persists, reinstalling\nor updating calibre usually helps. On Linux with Obsidian as a Flatpak, see\nthe note at the end of Linux.\n\n**No sound** \u2013 check that the system volume is not muted and that the right\noutput device is selected; try *Listen to this voice* in the settings.\n\n**The first paragraph takes long** \u2013 only the very first start after\nopening Obsidian (or after 10 idle minutes, when Read Aloud frees the\nmemory it used) needs a few seconds to load the voice.\n';
+var HELP_default = "# Read Aloud \u2013 user guide\n\nRead Aloud reads the open note aloud, sentence by sentence, and softly\nhighlights the sentence being read. The voice is **Piper**, a neural text-to-speech\nengine that runs on your own computer: no internet connection is needed\nwhile reading, and your notes never leave your computer.\n\nInstead of Piper, Read Aloud can also read with **Microsoft Edge's online\nvoices**, which sound clearer in some languages (Hungarian, for one). They\nneed no calibre, but they work only online and **send the text being read\nto Microsoft's servers**; see *Microsoft Edge voices (online)* below.\n\nRead Aloud works on **Windows, macOS and Linux** desktops (not on phones or\ntablets), with **Obsidian 1.13.1 or newer** (Settings \u2192 About shows your\nversion; update it there if needed). Setting it up takes three steps:\n\n1. Install calibre, which brings Piper with it.\n2. Install the plugin in your vault.\n3. Download a voice in the plugin's settings.\n\n## Why calibre?\n\nPiper exists for Windows, macOS and Linux as a program of its own too, but\nRead Aloud uses the Piper built into **calibre**, the free e-book manager\n(calibre-ebook.com). calibre has a one-click installer on every system,\nkeeps Piper up to date, and knows where to download voices from, in 58\nlanguages. You don't have to use calibre itself for anything; it only has\nto be installed. If you already listen to books with calibre's e-book\nviewer, Read Aloud uses the same voices.\n\n**calibre 8.8 or newer** is needed (from August 2025); the newest version is\nbest.\n\n## 1. Install calibre\n\n### Windows\n\n1. Go to calibre-ebook.com/download_windows and download the installer\n   (*calibre 64bit*).\n2. Run it and click through with the default settings. calibre goes to\n   `C:\\Program Files\\Calibre2`, where Read Aloud finds it by itself.\n\n**Portable calibre** (e.g. on a USB drive or without admin rights) works\ntoo, but Read Aloud cannot find it by itself: enter the full path of its\n`calibre-debug.exe` in the settings, under *Advanced \u2192 Path of\ncalibre-debug*, e.g. `D:\\Calibre Portable\\Calibre\\calibre-debug.exe`.\n\n### macOS\n\n1. Go to calibre-ebook.com/download_osx and download the `.dmg` file.\n2. Open it and drag **calibre** into **Applications**.\n3. Start calibre once from Applications, so macOS lets it run. After that\n   you can close it.\n\nRead Aloud finds calibre in `/Applications` (or in `Applications` in your\nhome folder).\n\n### Linux\n\nMost distributions' own calibre packages are **too old** (Debian 13 and\nUbuntu 24.04, for example, have calibre versions without the built-in\nPiper). Check with `calibre --version` in a terminal: if it says 8.8 or\nmore, you are done. Otherwise use one of these:\n\n**Official installer (recommended).** In a terminal:\n\n```bash\nsudo -v && wget -nv -O- https://download.calibre-ebook.com/linux-installer.sh | sudo sh /dev/stdin\n```\n\nThis puts calibre in `/opt/calibre`, and running it again later updates it.\nIf it complains about missing libraries, install them first; on\nDebian/Ubuntu:\n\n```bash\nsudo apt install wget xz-utils xdg-utils libegl1 libopengl0 libxcb-cursor0\n```\n\nWithout admin rights, calibre can go into your home folder instead:\n\n```bash\nwget -nv -O- https://download.calibre-ebook.com/linux-installer.sh | sh /dev/stdin install_dir=~/calibre-bin isolated=y\n```\n\n**Flatpak** (from Flathub):\n\n```bash\nflatpak install flathub com.calibre_ebook.calibre\n```\n\nRead Aloud finds calibre in any of these places by itself.\n\n**If Obsidian itself is a Flatpak:** Obsidian's sandbox cannot start\nprograms outside it unless you allow it. Allow it once with:\n\n```bash\nflatpak override --user --talk-name=org.freedesktop.Flatpak md.obsidian.Obsidian\n```\n\nThen restart Obsidian. (The AppImage or `.deb` version of Obsidian needs\nnone of this.)\n\n## 2. Install the plugin\n\nRead Aloud is not in Obsidian's community plugin list, so it is installed\nby hand:\n\n1. In your vault, open the hidden `.obsidian` folder, then `plugins` in it\n   (create `plugins` if it is not there). Hidden folders are shown with\n   Ctrl+H in most Linux file managers and Cmd+Shift+. in the macOS Finder;\n   on Windows, `.obsidian` is visible as it is.\n2. In it, create a folder named `read-aloud`.\n3. Put these three files from the plugin's GitHub page\n   (github.com/laszlorepassy/obsidian-read-aloud) into that folder:\n   `main.js`, `manifest.json` and `styles.css`.\n4. In Obsidian: **Settings \u2192 Community plugins**. If community plugins are\n   off, turn them on (\"Turn on community plugins\"). Click the refresh\n   button next to *Installed plugins*, then turn on **Read Aloud**.\n\nTo update the plugin later, replace the three files, then turn Read Aloud\noff and on again (or restart Obsidian).\n\n## 3. Download a voice\n\nOpen **Settings \u2192 Read Aloud**.\n\n1. Under **Speech engine**, a \u2713 with calibre's version shows that calibre\n   was found. If it shows \u2717, see Troubleshooting.\n2. Under **Download voices**, choose a **language**. Read Aloud offers the\n   language of your system first.\n3. Choose a **voice to download** and click **Download**. Voices are\n   20\u2013120 MB; the progress is shown under the voice.\n   - Quality: *medium* is a good balance of sound and speed; *high* sounds\n     a bit better but is slower; *low* and *x low* are the smallest.\n   - A \u2713 after a name means that voice is already installed.\n4. The voice just downloaded becomes the one that reads. Click **Listen\n   to this voice** to hear it.\n\nYou can download as many voices as you like and switch between them under\n**Voice**. The voices are stored in calibre's own folder, so calibre's\ne-book viewer can use them too, and they need downloading only once per\ncomputer.\n\n## Microsoft Edge voices (online)\n\nUnder **Settings \u2192 Read Aloud \u2192 Speech engine**, choose **Microsoft Edge\nvoices (online)**. Nothing needs installing (calibre is not needed for\nthem), and the voices are ready at once: some 300, in about 75 languages,\namong them two Hungarian ones, **No\xE9mi** (`hu-HU-NoemiNeural`, a clear\nfemale voice, chosen by itself for Hungarian systems) and **Tam\xE1s**\n(`hu-HU-TamasNeural`). Choose the voice under **Voice**, and click\n**Listen to this voice** to hear it.\n\nBefore choosing them, know this:\n\n- **Your text goes to Microsoft.** Every sentence read is sent to\n  Microsoft's speech service (speech.platform.bing.com) to be turned into\n  speech. Don't use these voices for notes that must stay on your computer;\n  Piper is there for them.\n- **It is not an official interface.** Read Aloud speaks to the service the\n  way Microsoft Edge's own *Read aloud* does (as the open-source edge-tts\n  project does). Microsoft does not offer it for other programs, and may\n  change or close it at any time; Read Aloud then says it could not reach\n  the service, and Piper still works.\n- **An internet connection is needed** while reading. Each sentence takes\n  about a second to arrive; the next sentence is fetched while the current\n  one is read, so normally there is no wait between them.\n\nEverything else (the highlight, pause, skipping, the pause between\nparagraphs, the speed) works the same as with Piper. The speed takes\neffect from the next sentence.\n\n## Reading\n\n### Starting\n\n- **Speaker icon** in the left ribbon: starts at the cursor.\n- **Right-click** in the text \u2192 **Read aloud from here**: starts at the\n  sentence you clicked.\n- **Command palette** (Ctrl+P, Cmd+P on a Mac):\n  - *Read Aloud: Read from the cursor*\n  - *Read Aloud: Read note from the start*\n\nIn reading view, reading starts at the top of the screen.\n\nThe first start takes a few seconds while calibre starts and the voice\nloads; meanwhile the status bar shows \"Starting\u2026\". After that, reading\nstarts almost immediately, and the next sentence is prepared while the\ncurrent one is read, so there are no waits between them.\n\n### Controls while reading\n\nWhile reading, the controls appear in the status bar at the bottom right:\n\n| Button | What it does |\n|---|---|\n| \u2039 | Back one sentence (or, more than two seconds into a sentence, to its start) |\n| \u23F8 / \u25B6 | Pause / resume |\n| \u203A | Forward one sentence |\n| \u23F9 | Stop |\n\nThe speaker icon in the ribbon also pauses and resumes.\n\nThese are commands too, and you can give them hotkeys under\n**Settings \u2192 Hotkeys** (search for \"Read Aloud\"):\n\n- *Pause / resume*\n- *Stop reading*\n- *Next sentence* / *Previous sentence*\n- *Next paragraph* / *Previous paragraph* \u2013 skips to the start of the next\n  paragraph, or back to the start of the previous one\n\nTip: Ctrl+Alt+Space for pause/resume, Ctrl+Alt+\u2192 / Ctrl+Alt+\u2190 for next and\nprevious sentence, and Ctrl+Alt+\u2193 / Ctrl+Alt+\u2191 for next and previous\nparagraph work well.\n\n### What is read, and what is not\n\nParagraphs, headings, list items, quotes and table rows are read, sentence\nby sentence. An unusually long sentence is cut at commas (at 300\ncharacters by default), so reading never slows down.\n\nLeft out:\n\n- the properties at the top of the note (front matter),\n- code blocks, math and `%% comments %%`,\n- embedded images and notes,\n- link addresses (the link text is read),\n- Markdown syntax (`**`, `#`, `-` and so on).\n\n### Editing while reading\n\nYou can keep typing in the note while it is read: the highlight and the\nreading position move along with your edits.\n\nIn reading view, the sentence is highlighted in the rendered text too. Opening another note in the\nsame tab stops reading.\n\n## Settings\n\nAll of these can also be found with the search box at the top of\nObsidian's settings.\n\n**Speech engine**\n\n- **Speech engine** \u2013 *Piper on this computer* (offline, needs calibre;\n  the default) or *Microsoft Edge voices (online)*, which send the text\n  being read to Microsoft (see *Microsoft Edge voices (online)*).\n- **calibre with Piper** (with Piper) \u2013 whether calibre was found, and\n  which version. *Check again* looks again, e.g. after installing or\n  updating calibre.\n- **Microsoft Edge voices** (with Edge) \u2013 whether the list of voices could\n  be loaded. Without it, the Hungarian and a few English voices can still\n  be chosen.\n\n**Voice**\n\n- **Voice** \u2013 the voice that reads: an installed Piper voice, or an Edge\n  voice (those in your system's language come first).\n- **Listen to this voice** \u2013 click it to hear a sample sentence.\n- **Speed** \u2013 1 is the voice's own pace. With Piper, changing it while\n  reading reloads the voice, which causes a short pause.\n\n**Download voices** (only with Piper) \u2013 see step 3.\n\n**Reading**\n\n- **Longest piece spoken at once** \u2013 a sentence longer than this many\n  characters is cut at commas.\n- **Pause between paragraphs** \u2013 in seconds; sentences within a paragraph\n  follow each other with Piper's own short pause.\n- **Scroll along** \u2013 keeps the sentence being read on screen.\n\n**Advanced** \u2013 both can be left empty:\n\n- **Path of calibre-debug** \u2013 for calibre in an unusual place, such as the\n  portable version on Windows.\n- **Voices folder** \u2013 where the voices are kept; empty means calibre's own\n  folder, which is shown under *Speech engine*. Piper voices from\n  anywhere else (an `.onnx` file together with its `.onnx.json`) can be\n  copied into this folder too; they then appear under **Voice**.\n\n## Troubleshooting\n\n**\"calibre was not found\"** \u2013 calibre is not installed, or not in its usual\nplace. Install it as in step 1, then click *Check\nagain* in the settings. For portable or unusual installs, enter the path of\n`calibre-debug` (`calibre-debug.exe` on Windows) under *Advanced*.\n\n**\"calibre \u2026 has no built-in Piper; Read Aloud needs calibre 8.8 or\nnewer\"** \u2013 update calibre. On Linux, a distribution package is usually the\ncause: use the official installer or Flatpak instead (see\nLinux).\n\n**\"No voice is installed yet\"** \u2013 download one under *Download voices*.\n\n**The download fails** \u2013 it needs an internet connection to\nhuggingface.co. A firewall or proxy may block it. You can also download a\nvoice by hand from huggingface.co/rhasspy/piper-voices (both the `.onnx`\nand the `.onnx.json` file) and copy them into the voices folder.\n\n**\"Piper did not start\"** or **\"Piper stopped\"** \u2013 the message shows\ncalibre's own error below. Try *Check again*; if it persists, reinstalling\nor updating calibre usually helps. On Linux with Obsidian as a Flatpak, see\nthe note at the end of Linux.\n\n**\"Could not reach Microsoft's speech service\"** or **\"Microsoft's speech\nservice did not answer\"** (Edge voices) \u2013 check the internet connection; a\nfirewall or proxy may block speech.platform.bing.com. If it keeps failing\nwhile the internet works, Microsoft may have changed the service: switch\nthe speech engine to Piper, and look for a newer Read Aloud.\n\n**No sound** \u2013 check that the system volume is not muted and that the right\noutput device is selected; try *Listen to this voice* in the settings.\n\n**The first paragraph takes long** \u2013 only the very first start after\nopening Obsidian (or after 10 idle minutes, when Read Aloud frees the\nmemory it used) needs a few seconds to load the voice.\n";
 
 // src/piper_server.py
 var piper_server_default = `# -*- coding: utf-8 -*-
@@ -1135,6 +1822,10 @@ function editorView(view) {
   return editor?.cm ?? null;
 }
 var DEFAULT_SETTINGS = {
+  engine: "piper",
+  // offline; Edge sends the text to Microsoft, so only if chosen
+  edgeVoice: "",
+  // empty: a voice in the user's language (Noémi for Hungarian)
   calibreDebug: "",
   // empty: found automatically
   voicesDir: "",
@@ -1159,6 +1850,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
     this.audio = null;
     this.nextTrackId = 1;
     this.playhead = 0;
+    this.edgeVoices = null;
     this.test = null;
     this.foundCalibre = void 0;
     this.lastCatalog = null;
@@ -1174,8 +1866,16 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
       serverSource: piper_server_default,
       scriptDir: this.pluginDir(),
       onAudio: (id, samples, rate, last) => this.onAudio(id, samples, rate, last),
-      onError: (err, info) => this.onPiperError(err, info),
+      onError: (err, info) => this.onSpeechError(err, info),
       isBusy: () => !!this.session
+    });
+    this.edge = new EdgeClient({
+      decode: async (mp3) => {
+        const buffer = await this.audioContext().decodeAudioData(mp3);
+        return { samples: buffer.getChannelData(0), rate: buffer.sampleRate };
+      },
+      onAudio: (id, samples, rate, last) => this.onAudio(id, samples, rate, last),
+      onError: (err, info) => this.onSpeechError(err, info)
     });
     this.registerEditorExtension(readingField);
     this.ribbon = this.addRibbonIcon("volume-2", "Read aloud / pause", () => this.toggle());
@@ -1250,6 +1950,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
   onunload() {
     this.stop();
     this.piper.stop();
+    this.edge.stop();
     if (this.audio) void this.audio.close();
   }
   pluginDir() {
@@ -1284,8 +1985,33 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
     this.lastCatalog = await this.piper.catalog(this.settings.voicesDir);
     return this.lastCatalog;
   }
-  /** The .onnx file of the voice to read with, or null if none is installed. */
+  usingEdge() {
+    return this.settings.engine === "edge";
+  }
+  /** The client that speaks with the engine chosen in the settings. */
+  speaker() {
+    return this.usingEdge() ? this.edge : this.piper;
+  }
+  /** Drops what either engine is still preparing. */
+  cancelSpeech() {
+    this.piper.cancel();
+    this.edge.cancel();
+  }
+  /** The Edge voice to read with: the chosen one, else one in the user's language. */
+  edgeVoice() {
+    return chooseEdgeVoice(this.edgeVoices ?? BUILT_IN_VOICES, this.settings.edgeVoice, userLocales());
+  }
+  /** The Edge voices: the service's list, loaded once per Obsidian session. */
+  async loadEdgeVoices(fresh = false) {
+    if (!this.edgeVoices || fresh) this.edgeVoices = await fetchEdgeVoices();
+    return this.edgeVoices;
+  }
+  /**
+   * What to read with: the Edge voice, or the .onnx file of the Piper voice
+   * (null if none is installed).
+   */
   async voiceModel() {
+    if (this.usingEdge()) return this.edgeVoice();
     const { voices: list, dir } = await this.catalog();
     const key = chooseVoice(list, this.settings.voice, userLocales());
     return key ? path3.join(dir, key + ".onnx") : null;
@@ -1301,6 +2027,16 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
     this.piper.setVoice(model, this.settings.speed);
     this.piper.speak(this.test.id, sampleText(voice));
   }
+  /** Reads a sample sentence with an Edge voice, for the settings. */
+  testEdgeVoice(name) {
+    this.stop();
+    this.stopTest();
+    void this.audioContext().resume();
+    const lang = localeOfVoice(name).replace("-", "_");
+    this.test = { id: this.nextTrackId++, head: 0, sources: [], model: name };
+    this.edge.setVoice(name, this.settings.speed);
+    this.edge.speak(this.test.id, sampleText({ key: name, lang, name, quality: "", installed: true }));
+  }
   stopTest() {
     if (!this.test) return;
     for (const s of this.test.sources) {
@@ -1310,7 +2046,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
       }
     }
     this.test = null;
-    this.piper.cancel();
+    this.cancelSpeech();
   }
   openSettings() {
     try {
@@ -1370,7 +2106,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
       session.model = await this.voiceModel();
     } catch (err) {
       if (this.session === session) this.stop();
-      this.piper.stop();
+      if (!this.usingEdge()) this.piper.stop();
       new import_obsidian.Notice("Read Aloud could not start: " + errorText(err) + "\n\nSee Settings \u2192 Read Aloud and the help there.", 15e3);
       console.error("Read Aloud:", err);
       return;
@@ -1389,6 +2125,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
    * A speech server that is alive but silent (stuck after the computer slept,
    * or after calibre was updated) would leave the status on "loading" for
    * ever: if no sound comes in 20 seconds, restart the server and try once more.
+   * (Edge gives up on a sentence after 15 seconds by itself, and says why.)
    */
   watchStart(session, view, where, retried) {
     window.setTimeout(() => {
@@ -1396,7 +2133,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
       this.stop();
       this.piper.stop();
       if (retried) {
-        new import_obsidian.Notice("Read Aloud could not get the speech server to answer. Check calibre in the settings.", 1e4);
+        new import_obsidian.Notice(this.usingEdge() ? "Read Aloud: Microsoft's speech service did not answer. Check the internet connection." : "Read Aloud could not get the speech server to answer. Check calibre in the settings.", 1e4);
         return;
       }
       void this.startInView(view, where, true);
@@ -1427,8 +2164,9 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
       queued: [],
       sources: []
     };
-    if (session.model) this.piper.setVoice(session.model, this.settings.speed);
-    this.piper.speak(track.id, seg.text);
+    const speaker = this.speaker();
+    if (session.model) speaker.setVoice(session.model, this.settings.speed);
+    speaker.speak(track.id, seg.text);
     return track;
   }
   /** Starts reading the sentence `seg`, using its audio if it was prepared. */
@@ -1436,7 +2174,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
     let track = session.next;
     session.next = null;
     if (!track || track.seg.text !== seg.text) {
-      if (track) this.piper.cancel();
+      if (track) this.cancelSpeech();
       track = this.request(session, seg);
     }
     track.seg = seg;
@@ -1570,7 +2308,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
     }
     if (!target) return;
     this.silence(session);
-    this.piper.cancel();
+    this.cancelSpeech();
     session.next = null;
     this.playhead = 0;
     if (session.paused) {
@@ -1607,7 +2345,7 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
     if (!session) return;
     this.silence(session);
     this.session = null;
-    this.piper.cancel();
+    this.cancelSpeech();
     if (this.audio && session.paused) void this.audio.resume();
     try {
       showReading(session.cm, null, false);
@@ -1617,11 +2355,11 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
     this.updateStatus();
   }
   /**
-   * An error from the speech server. Reading stops only for what breaks it:
+   * An error from the speech server or Edge. Reading stops only for what breaks it:
    * the server crashing, the sentence being read failing, or the voice it
    * reads with failing to load. A voice tried in the settings says so.
    */
-  onPiperError(err, info = {}) {
+  onSpeechError(err, info = {}) {
     console.error("Read Aloud:", err);
     const test = this.test;
     if (test && (info.id !== void 0 && info.id === test.id || info.voiceFailed && info.model === test.model || info.crashed)) {
@@ -1751,6 +2489,13 @@ var ReadAloudPlugin = class extends import_obsidian.Plugin {
     if (this.settings.voicesDir === path3.join(os2.homedir(), ".cache", "calibre", "piper-voices")) {
       this.settings.voicesDir = "";
     }
+    if (this.settings.engine !== "edge") this.settings.engine = "piper";
+  }
+  /** The engine changed: stop reading, and free calibre's memory if it is no longer used. */
+  engineChanged() {
+    this.stop();
+    this.stopTest();
+    if (this.usingEdge()) this.piper.stop();
   }
   /** The voice setting changed: read on with it from the next piece. */
   async voiceChanged() {
@@ -1772,6 +2517,8 @@ var ReadAloudSettingTab = class extends import_obsidian.PluginSettingTab {
     this.engine = { status: "checking" };
     this.needsCheck = true;
     // look again when the tab is next shown
+    this.edgeState = { status: "checking" };
+    this.edgeNeedsCheck = true;
     this.downloadLang = null;
     this.downloadKey = null;
     this.downloading = null;
@@ -1798,9 +2545,26 @@ var ReadAloudSettingTab = class extends import_obsidian.PluginSettingTab {
     this.engine = engine;
     this.update();
   }
+  /** Loads the list of Edge voices (once per session, unless `fresh`), then redraws. */
+  async checkEdge(fresh = false) {
+    if (!fresh && this.plugin.edgeVoices) {
+      this.edgeState = { status: "ok", voices: this.plugin.edgeVoices };
+      this.update();
+      return;
+    }
+    this.edgeState = { status: "checking" };
+    this.update();
+    try {
+      this.edgeState = { status: "ok", voices: await this.plugin.loadEdgeVoices(fresh) };
+    } catch (err) {
+      this.edgeState = { status: "error", error: errorText(err) };
+    }
+    this.update();
+  }
   hide() {
     this.plugin.stopTest();
     this.needsCheck = true;
+    this.edgeNeedsCheck = true;
     super.hide();
   }
   /** Starts the speech server anew, e.g. after calibre was installed. */
@@ -1814,14 +2578,19 @@ var ReadAloudSettingTab = class extends import_obsidian.PluginSettingTab {
     if (key === "voice" && this.engine.status === "ok") {
       return chooseVoice(this.engine.voices, this.plugin.settings.voice, userLocales()) ?? "";
     }
+    if (key === "edgeVoice") return this.plugin.edgeVoice();
     return super.getControlValue(key);
   }
   async setControlValue(key, value) {
     const settings = this.plugin.settings;
     settings[key] = typeof value === "string" ? value.trim() : value;
     await this.plugin.saveSettings();
-    if (key === "voice") void this.plugin.voiceChanged();
+    if (key === "voice" || key === "edgeVoice") void this.plugin.voiceChanged();
     if (key === "calibreDebug") this.plugin.forgetCalibre();
+    if (key === "engine") {
+      this.plugin.engineChanged();
+      this.update();
+    }
   }
   getSettingDefinitions() {
     return [
@@ -1836,36 +2605,40 @@ var ReadAloudSettingTab = class extends import_obsidian.PluginSettingTab {
       {
         type: "group",
         heading: "Speech engine",
-        items: [{
-          name: "calibre with Piper",
-          desc: "Read Aloud speaks with the Piper built into calibre 8.8 or newer.",
-          aliases: ["calibre", "engine", "status"],
-          render: (setting) => this.renderEngine(setting)
-        }]
+        items: [
+          {
+            name: "Speech engine",
+            desc: `Piper runs on this computer, through calibre: your notes never leave it. Microsoft Edge's neural voices sound clearer in some languages (Hungarian, for one), but work only online: every sentence read is sent to Microsoft's servers. They are reached through an unofficial interface (the one Edge's own "Read aloud" uses), which may stop working at any time.`,
+            aliases: ["engine", "piper", "edge", "microsoft", "online", "offline"],
+            control: {
+              type: "dropdown",
+              key: "engine",
+              defaultValue: "piper",
+              options: {
+                piper: "Piper on this computer (offline, needs calibre)",
+                edge: "Microsoft Edge voices (online)"
+              }
+            }
+          },
+          this.plugin.settings.engine === "edge" ? {
+            name: "Microsoft Edge voices",
+            desc: "Reads with the voices of Microsoft Edge's online speech service. No calibre needed.",
+            aliases: ["edge", "microsoft", "online", "status"],
+            render: (setting) => this.renderEdge(setting)
+          } : {
+            name: "calibre with Piper",
+            desc: "Read Aloud speaks with the Piper built into calibre 8.8 or newer.",
+            aliases: ["calibre", "engine", "status"],
+            render: (setting) => this.renderEngine(setting)
+          }
+        ]
       },
       {
         type: "group",
         heading: "Voice",
-        items: this.voiceItems()
+        items: this.plugin.settings.engine === "edge" ? this.edgeVoiceItems() : this.voiceItems()
       },
-      {
-        type: "group",
-        heading: "Download voices",
-        items: this.engine.status !== "ok" ? [this.waitingItem("Voice to download")] : [
-          {
-            name: "Language",
-            desc: "Voices in 58 languages, from the Piper project (huggingface.co/rhasspy/piper-voices).",
-            aliases: ["download", "voices"],
-            render: (setting) => this.renderLanguage(setting)
-          },
-          {
-            name: "Voice to download",
-            desc: 'Most voices are 20\u2013120 MB. "medium" is a good balance of quality and speed.',
-            aliases: ["download"],
-            render: (setting) => this.renderDownload(setting)
-          }
-        ]
-      },
+      ...this.plugin.settings.engine === "edge" ? [] : [this.downloadGroup()],
       {
         type: "group",
         heading: "Reading",
@@ -1914,6 +2687,101 @@ var ReadAloudSettingTab = class extends import_obsidian.PluginSettingTab {
             control: { type: "text", key: "voicesDir", placeholder: "calibre's voices folder" }
           }
         ]
+      }
+    ];
+  }
+  /** Voices to download from the Piper project: only for Piper. */
+  downloadGroup() {
+    return {
+      type: "group",
+      heading: "Download voices",
+      items: this.engine.status !== "ok" ? [this.waitingItem("Voice to download")] : [
+        {
+          name: "Language",
+          desc: "Voices in 58 languages, from the Piper project (huggingface.co/rhasspy/piper-voices).",
+          aliases: ["download", "voices"],
+          render: (setting) => this.renderLanguage(setting)
+        },
+        {
+          name: "Voice to download",
+          desc: 'Most voices are 20\u2013120 MB. "medium" is a good balance of quality and speed.',
+          aliases: ["download"],
+          render: (setting) => this.renderDownload(setting)
+        }
+      ]
+    };
+  }
+  renderEdge(setting) {
+    if (this.edgeNeedsCheck) {
+      this.edgeNeedsCheck = false;
+      window.setTimeout(() => {
+        void this.checkEdge();
+      }, 0);
+    }
+    const e = this.edgeState;
+    const warning = "Every sentence read is sent to Microsoft's servers. This is an unofficial interface, which may stop working at any time; Piper keeps working offline.";
+    if (e.status === "checking") {
+      setting.setDesc("Loading the list of voices\u2026");
+    } else if (e.status === "ok") {
+      const languages2 = new Set(e.voices.map((v) => v.locale.split("-")[0])).size;
+      setting.setDesc(createFragment((f) => {
+        f.appendText(`\u2713 ${e.voices.length} voices in ${languages2} languages.`);
+        f.createEl("br");
+        f.appendText(warning);
+      }));
+    } else {
+      setting.setDesc(createFragment((f) => {
+        f.createSpan({ cls: "readaloud-error", text: `\u2717 ${e.error}` });
+        f.createEl("br");
+        f.appendText("The Hungarian and English voices can still be chosen; reading needs an internet connection. ");
+        f.appendText(warning);
+      }));
+    }
+    setting.addButton((b) => b.setButtonText("Check again").setDisabled(e.status === "checking").onClick(() => {
+      void this.checkEdge(true);
+    }));
+  }
+  /** The Edge voices for the dropdown: those in the user's languages first, then by language. */
+  edgeVoiceOptions() {
+    const list = this.edgeState.status === "ok" ? [...this.edgeState.voices] : [...BUILT_IN_VOICES];
+    const chosen = this.plugin.edgeVoice();
+    if (!list.some((v) => v.name === chosen)) {
+      list.push({ name: chosen, locale: localeOfVoice(chosen), gender: "" });
+    }
+    const mine = new Set(userLocales().map((l) => l.split(/[-_]/)[0].toLowerCase()));
+    const label = (v) => `${languageName(v.locale)} \u2013 ${edgeVoiceName(v)}` + (v.gender ? ` (${v.gender.toLowerCase()})` : "");
+    const rank = (v) => mine.has(v.locale.split("-")[0].toLowerCase()) ? 0 : 1;
+    list.sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b)));
+    const options = {};
+    for (const v of list) options[v.name] = label(v);
+    return options;
+  }
+  edgeVoiceItems() {
+    return [
+      {
+        name: "Voice",
+        desc: "The Microsoft Edge voice that reads your notes. Choose one in the language of your notes.",
+        aliases: ["edge", "microsoft"],
+        control: { type: "dropdown", key: "edgeVoice", options: this.edgeVoiceOptions() }
+      },
+      {
+        name: "Listen to this voice",
+        desc: "Reads a sample sentence with the voice chosen above (online).",
+        aliases: ["test", "sample", "try"],
+        action: () => this.plugin.testEdgeVoice(this.plugin.edgeVoice())
+      },
+      {
+        name: "Speed",
+        desc: "At 1, the voice keeps its own pace. A change is heard from the next sentence.",
+        control: {
+          type: "slider",
+          key: "speed",
+          min: 0.6,
+          max: 2,
+          step: 0.05,
+          defaultValue: 1,
+          displayFormat: (v) => `${v.toFixed(2)}\xD7`
+        }
       }
     ];
   }

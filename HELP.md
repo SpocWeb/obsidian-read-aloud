@@ -5,6 +5,11 @@ highlights the sentence being read. The voice is **Piper**, a neural text-to-spe
 engine that runs on your own computer: no internet connection is needed
 while reading, and your notes never leave your computer.
 
+Instead of Piper, Read Aloud can also read with **Microsoft Edge's online
+voices**, which sound clearer in some languages (Hungarian, for one). They
+need no calibre, but they work only online and **send the text being read
+to Microsoft's servers**; see *Microsoft Edge voices (online)* below.
+
 Read Aloud works on **Windows, macOS and Linux** desktops (not on phones or
 tablets), with **Obsidian 1.13.1 or newer** (Settings → About shows your
 version; update it there if needed). Setting it up takes three steps:
@@ -136,6 +141,35 @@ You can download as many voices as you like and switch between them under
 e-book viewer can use them too, and they need downloading only once per
 computer.
 
+## Microsoft Edge voices (online)
+
+Under **Settings → Read Aloud → Speech engine**, choose **Microsoft Edge
+voices (online)**. Nothing needs installing (calibre is not needed for
+them), and the voices are ready at once: some 300, in about 75 languages,
+among them two Hungarian ones, **Noémi** (`hu-HU-NoemiNeural`, a clear
+female voice, chosen by itself for Hungarian systems) and **Tamás**
+(`hu-HU-TamasNeural`). Choose the voice under **Voice**, and click
+**Listen to this voice** to hear it.
+
+Before choosing them, know this:
+
+- **Your text goes to Microsoft.** Every sentence read is sent to
+  Microsoft's speech service (speech.platform.bing.com) to be turned into
+  speech. Don't use these voices for notes that must stay on your computer;
+  Piper is there for them.
+- **It is not an official interface.** Read Aloud speaks to the service the
+  way Microsoft Edge's own *Read aloud* does (as the open-source edge-tts
+  project does). Microsoft does not offer it for other programs, and may
+  change or close it at any time; Read Aloud then says it could not reach
+  the service, and Piper still works.
+- **An internet connection is needed** while reading. Each sentence takes
+  about a second to arrive; the next sentence is fetched while the current
+  one is read, so normally there is no wait between them.
+
+Everything else (the highlight, pause, skipping, the pause between
+paragraphs, the speed) works the same as with Piper. The speed takes
+effect from the next sentence.
+
 ## Reading
 
 ### Starting
@@ -209,17 +243,25 @@ Obsidian's settings.
 
 **Speech engine**
 
-- **calibre with Piper** – whether calibre was found, and which version.
-  *Check again* looks again, e.g. after installing or updating calibre.
+- **Speech engine** – *Piper on this computer* (offline, needs calibre;
+  the default) or *Microsoft Edge voices (online)*, which send the text
+  being read to Microsoft (see *Microsoft Edge voices (online)*).
+- **calibre with Piper** (with Piper) – whether calibre was found, and
+  which version. *Check again* looks again, e.g. after installing or
+  updating calibre.
+- **Microsoft Edge voices** (with Edge) – whether the list of voices could
+  be loaded. Without it, the Hungarian and a few English voices can still
+  be chosen.
 
 **Voice**
 
-- **Voice** – the installed voice that reads.
+- **Voice** – the voice that reads: an installed Piper voice, or an Edge
+  voice (those in your system's language come first).
 - **Listen to this voice** – click it to hear a sample sentence.
-- **Speed** – 1 is the voice's own pace. Changing it while reading reloads
-  the voice, which causes a short pause.
+- **Speed** – 1 is the voice's own pace. With Piper, changing it while
+  reading reloads the voice, which causes a short pause.
 
-**Download voices** – see step 3.
+**Download voices** (only with Piper) – see step 3.
 
 **Reading**
 
@@ -261,6 +303,12 @@ and the `.onnx.json` file) and copy them into the voices folder.
 calibre's own error below. Try *Check again*; if it persists, reinstalling
 or updating calibre usually helps. On Linux with Obsidian as a Flatpak, see
 the note at the end of Linux.
+
+**"Could not reach Microsoft's speech service"** or **"Microsoft's speech
+service did not answer"** (Edge voices) – check the internet connection; a
+firewall or proxy may block speech.platform.bing.com. If it keeps failing
+while the internet works, Microsoft may have changed the service: switch
+the speech engine to Piper, and look for a newer Read Aloud.
 
 **No sound** – check that the system volume is not muted and that the right
 output device is selected; try *Listen to this voice* in the settings.

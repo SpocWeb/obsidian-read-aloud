@@ -2,8 +2,9 @@
 
 <p align="center">
   <strong>Listen to your Obsidian notes, sentence by sentence.</strong><br>
-  A natural Piper voice that runs on your own computer, with a soft
-  highlight on the sentence being read. For Windows, macOS and Linux.
+  A natural Piper voice that runs on your own computer (or, if you choose,
+  Microsoft Edge's online voices), with a soft highlight on the sentence
+  being read. For Windows, macOS and Linux.
 </p>
 
 <p align="center">
@@ -23,6 +24,12 @@ Piper built into [calibre](https://calibre-ebook.com) (8.8 or newer), which
 installs the same way on every system; voices in 58 languages are
 downloaded from the plugin's settings.
 
+Optionally, it reads with **Microsoft Edge's online neural voices**
+instead (e.g. the Hungarian `hu-HU-NoemiNeural`), which need no calibre.
+These send the text being read to Microsoft's servers, and use an
+unofficial interface (the one Edge's own *Read aloud* uses) that may stop
+working at any time. Piper stays the default.
+
 **Setting it up, step by step for each system, and using it: see
 [HELP.md](HELP.md).** The same guide opens inside Obsidian with the *Help*
 command and from the settings page.
@@ -35,10 +42,14 @@ to disclose:
 - **An external program:** calibre (free, open source) must be installed.
   Read Aloud starts calibre's `calibre-debug` in the background to run the
   speech engine, and stops it after 10 idle minutes.
-- **Network use:** only when you click *Download* in the settings, to fetch
-  the chosen voice from huggingface.co/rhasspy/piper-voices (the address
-  comes from calibre's own list). Reading itself works offline; your notes
-  are never sent anywhere. No telemetry.
+- **Network use:** with Piper (the default), only when you click
+  *Download* in the settings, to fetch the chosen voice from
+  huggingface.co/rhasspy/piper-voices (the address comes from calibre's own
+  list); reading itself works offline and your notes are never sent
+  anywhere. **Only if you choose the Microsoft Edge voices** in the
+  settings, every sentence read is sent to Microsoft's speech service
+  (speech.platform.bing.com), and its list of voices is loaded from there.
+  No telemetry.
 - **Files outside the vault:** voices are read from and downloaded into
   calibre's voices folder (or the folder set in the settings). With
   calibre from Flathub, a small helper script is written into calibre's
@@ -62,6 +73,12 @@ to disclose:
   and the next sentence is prepared while the current one is read, so
   there is no gap between them. After
   10 minutes with nothing to read, the server stops and frees its memory.
+- With the Microsoft Edge voices (`src/edge-client.ts`), each sentence is
+  sent over a WebSocket of its own, as the edge-tts Python project does it
+  (`src/edge-token.ts` makes the Sec-MS-GEC token it needs); the MP3 that
+  comes back is decoded with the Web Audio API. Obsidian's built-in
+  WebSocket cannot send the headers the service checks, so a small
+  WebSocket client on Node's `https` is used. No other program runs.
 - The sentence being read gets a light accent-colored background, in the
   editor and (as a CSS custom highlight over the rendered text) in reading
   view too, and is scrolled into view. You can
@@ -81,8 +98,9 @@ to disclose:
 
 In reading view, reading starts at the top of the screen.
 
-Settings: calibre's status, voice (with a sample), voice downloads by
-language, speed, maximum piece length, pause between paragraphs, whether
+Settings: the speech engine (Piper or Microsoft Edge), calibre's status
+or the Edge voice list, voice (with a sample), voice downloads by
+language (Piper), speed, maximum piece length, pause between paragraphs, whether
 to scroll along, and, optionally, where calibre and the voices are.
 
 ## Build and install
