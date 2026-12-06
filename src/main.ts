@@ -5,7 +5,7 @@ import {
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { segment, speakable as segmentText } from './segmenter.ts';
+import { segment, speakable as segmentText, splitJoinedWords } from './segmenter.ts';
 import { matchText, keyLength } from './text-match.ts';
 import { PiperClient } from './piper-client.ts';
 import {
@@ -502,7 +502,7 @@ class ReadAloudPlugin extends Plugin {
     };
     const speaker = this.speaker();
     if (session.model) speaker.setVoice(session.model, this.settings.speed);
-    speaker.speak(track.id, seg.text);
+    speaker.speak(track.id, splitJoinedWords(seg.text));
     return track;
   }
 

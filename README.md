@@ -64,7 +64,8 @@ to disclose:
   heading, list item, table row); a sentence longer than 300 characters
   (adjustable) is cut at commas. Front matter, code blocks, math,
   comments, embeds and link targets are skipped; Markdown syntax is not
-  spoken.
+  spoken. Words joined in code style (`camelCase`, `XMLParser`,
+  `Base64`) are spoken as separate words.
 - calibre-debug is found in its usual place on each system
   (`src/calibre.ts`), including calibre from Flathub.
 - A small speech server (`src/piper_server.py`) runs inside calibre's

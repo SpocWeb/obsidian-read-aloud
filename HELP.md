@@ -228,6 +228,9 @@ Left out:
 - link addresses (the link text is read),
 - Markdown syntax (`**`, `#`, `-` and so on).
 
+Words joined in code style are read as separate words: `camelCase` as
+"camel Case", `XMLParser` as "XML Parser", `Base64` as "Base 64".
+
 ### Editing while reading
 
 You can keep typing in the note while it is read: the highlight and the

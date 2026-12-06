@@ -169,6 +169,27 @@ function speakable(source: string): string {
 }
 
 /**
+ * Splits words joined in code style, so the voice reads them as words:
+ * camelCase, PascalCase, an acronym before a word (XMLParser), and letters
+ * before digits (Base64Encoder). A single letter stays with its neighbour,
+ * so GmbH, kWh, iPhone and H2O stay as they are; snake_case is left alone.
+ * Only what is spoken changes: the sentence's text still matches the
+ * rendered note, where reading view finds it.
+ */
+function splitJoinedWords(text: string): string {
+  return text.replace(/[\p{L}\p{N}]+/gu, (word) => {
+    const parts = word.split(/(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll}{2})|(?<=\p{L})(?=\p{N})|(?<=\p{N})(?=\p{Lu})/u);
+    const joined: string[] = [];
+    for (const part of parts) {
+      const last = joined.length - 1;
+      if (last >= 0 && (/^\p{L}$/u.test(part) || /^\p{L}$/u.test(joined[last]))) joined[last] += part;
+      else joined.push(part);
+    }
+    return joined.join(' ');
+  });
+}
+
+/**
  * `text` with the spans that must never be cut (comments, links, embeds,
  * inline code and math, HTML tags, URLs) filled with "X" of the same length,
  * so the offsets found in it are the offsets in `text`, and no sentence end,
@@ -310,4 +331,4 @@ function segment(source: string, { maxLength = 300 }: { maxLength?: number } = {
   return result;
 }
 
-export { segment, speakable, blocks, cut, sentenceStarts };
+export { segment, speakable, splitJoinedWords, blocks, cut, sentenceStarts };
