@@ -66,8 +66,9 @@ to disclose:
   comments, embeds and link targets are skipped; Markdown syntax is not
   spoken.
 - A note with a `lang` property (e.g. `lang: de`) is read by a voice in
-  that language: the chosen voice if it speaks it, else an installed one
-  (`src/voices.ts`) or, with Edge, one of Microsoft's. If there is none,
+  that language: the chosen voice if it speaks it, else an installed one,
+  the better quality first (`src/voices.ts`), or, with Edge, one of
+  Microsoft's. If there is none,
   the chosen voice reads it, and a notice says so.
 - calibre-debug is found in its usual place on each system
   (`src/calibre.ts`), including calibre from Flathub.

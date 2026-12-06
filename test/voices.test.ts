@@ -45,6 +45,14 @@ test('a note in another language is read by an installed voice in it', () => {
   assert.strictEqual(v.voiceForLanguage(list, 'en_US-amy-low', 'fr'), null);
 });
 
+test('of several voices in the note\'s language, the better quality reads', () => {
+  const german = [...list, { key: 'de_DE-kerstin-low', lang: 'de_DE', name: 'kerstin', quality: 'low', installed: true },
+    { key: 'de_DE-mls-medium', lang: 'de_DE', name: 'mls', quality: 'medium', installed: true },
+    { key: 'de_DE-eva_k-x_low', lang: 'de_DE', name: 'eva_k', quality: 'x_low', installed: true }];
+  assert.strictEqual(v.voiceForLanguage(german, 'en_US-amy-low', 'de'), 'de_DE-mls-medium');
+  assert.strictEqual(v.voiceForLanguage(german, 'de_DE-kerstin-low', 'de'), 'de_DE-kerstin-low', 'the chosen one stays');
+});
+
 test('preferred language for downloads', () => {
   assert.strictEqual(v.preferredLanguage(list, ['de']), 'de_DE');
   assert.strictEqual(v.preferredLanguage(list, ['hu-HU']), 'hu_HU');

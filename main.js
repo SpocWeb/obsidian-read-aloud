@@ -1462,7 +1462,10 @@ function voiceForLanguage(voices, chosen, lang) {
   if (current && current.lang.split("_")[0] === language) return chosen;
   const fitting = matchingLanguage(installed.map((v) => v.lang), lang);
   if (!fitting) return null;
-  return installed.filter((v) => v.lang === fitting).sort(byLanguageThenName)[0].key;
+  return installed.filter((v) => v.lang === fitting).sort(byQualityThenName)[0].key;
+}
+function byQualityThenName(a, b) {
+  return QUALITY_ORDER.indexOf(a.quality) - QUALITY_ORDER.indexOf(b.quality) || a.name.localeCompare(b.name);
 }
 function chooseVoice(voices, chosen, locales) {
   const installed = voices.filter((v) => v.installed);

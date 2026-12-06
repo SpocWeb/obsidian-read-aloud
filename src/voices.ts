@@ -98,7 +98,8 @@ function noteLanguage(frontmatter: Record<string, unknown> | null | undefined): 
 /**
  * The voice for a note in the language `lang` (e.g. 'de' or 'de-AT'): the
  * chosen voice if it is installed and speaks that language, else an
- * installed voice in it; null if no installed voice speaks it.
+ * installed voice in it, the better quality first (medium, high, low);
+ * null if no installed voice speaks it.
  */
 function voiceForLanguage(voices: Voice[], chosen: string, lang: string): string | null {
   const installed = voices.filter((v) => v.installed);
@@ -107,7 +108,11 @@ function voiceForLanguage(voices: Voice[], chosen: string, lang: string): string
   if (current && current.lang.split('_')[0] === language) return chosen;
   const fitting = matchingLanguage(installed.map((v) => v.lang), lang);
   if (!fitting) return null;
-  return installed.filter((v) => v.lang === fitting).sort(byLanguageThenName)[0].key;
+  return installed.filter((v) => v.lang === fitting).sort(byQualityThenName)[0].key;
+}
+
+function byQualityThenName(a: Voice, b: Voice): number {
+  return QUALITY_ORDER.indexOf(a.quality) - QUALITY_ORDER.indexOf(b.quality) || a.name.localeCompare(b.name);
 }
 
 /**
