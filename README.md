@@ -63,6 +63,8 @@ to disclose:
   speech: with the current `de_DE-thorsten-medium`, German "am" sounds
   like "ei-am". If a voice sounds wrong, look for `"piper_version": "1.5`
   in its `.onnx.json` and choose another voice of that language.
+  One workaround is to install the larger high-quality version: 
+  de_DE-thorsten-high this works fine.
 
 ## How it works
 
